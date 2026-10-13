@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -434,5 +435,62 @@ func TestSend_OAuthUserAgent(t *testing.T) {
 	resp3.Body.Close()
 	if r3.Header.Get("User-Agent") != "Mozilla/5.0" {
 		t.Errorf("api_key UA must be untouched, got %q", r3.Header.Get("User-Agent"))
+	}
+}
+
+func apiKeyCred(t *testing.T) *credential.Credential {
+	t.Helper()
+	cred, _ := mustStore(t, config.Credential{Type: config.CredentialAPIKey, Key: "k"}).Next()
+	return cred
+}
+
+func TestSend_DropsDeprecatedParamAndRetries(t *testing.T) {
+	doer := mocks.NewHTTPDoer(t)
+	var bodies []map[string]any
+	doer.EXPECT().Do(mock.Anything).RunAndReturn(func(r *http.Request) (*http.Response, error) {
+		var m map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		bodies = append(bodies, m)
+		if _, has := m["temperature"]; has {
+			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(
+				`{"type":"error","error":{"type":"invalid_request_error","message":"` + "`temperature`" + ` is deprecated for this model."}}`))}, nil
+		}
+		return okResp(), nil
+	}).Times(2)
+
+	c := New("https://api.anthropic.com", "2023-06-01", doer)
+	resp, err := c.Send(context.Background(), []byte(`{"model":"claude-sonnet-5","temperature":0.2,"top_p":0.9,"max_tokens":5,"messages":[]}`), false, apiKeyCred(t), nil)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || len(bodies) != 2 {
+		t.Fatalf("status %d after %d attempts", resp.StatusCode, len(bodies))
+	}
+	if _, has := bodies[1]["temperature"]; has {
+		t.Fatal("temperature not dropped on retry")
+	}
+	if bodies[1]["top_p"] != 0.9 {
+		t.Fatalf("top_p lost: %v", bodies[1]["top_p"])
+	}
+}
+
+func TestSend_OtherBadRequestRelayed(t *testing.T) {
+	for _, errBody := range []string{
+		`{"error":{"message":"bad"}}`,
+		`{"error":{"message":"` + "`top_k`" + ` is deprecated for this model."}}`, // param absent from body
+	} {
+		doer := mocks.NewHTTPDoer(t)
+		doer.EXPECT().Do(mock.Anything).Return(&http.Response{StatusCode: 400,
+			Body: io.NopCloser(strings.NewReader(errBody))}, nil).Once()
+		c := New("https://api.anthropic.com", "2023-06-01", doer)
+		resp, err := c.Send(context.Background(), []byte(`{"model":"m","temperature":1}`), false, apiKeyCred(t), nil)
+		if err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 400 || string(b) != errBody {
+			t.Fatalf("got %d %q", resp.StatusCode, b)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -181,6 +182,62 @@ func browserHeaderPrefix(lower string) bool {
 // the credential auth. stream is informational; the client's own Accept is kept.
 // clientHeader may be nil. The returned response's Body must be closed.
 func (c *Client) Send(ctx context.Context, body []byte, stream bool, cred *credential.Credential, clientHeader http.Header) (*http.Response, error) {
+	// Newer models reject some sampling params outright ("`temperature` is
+	// deprecated for this model"). Clients can't know which models do, so drop
+	// the named param and resend instead of surfacing the 400.
+	for attempt := 0; ; attempt++ {
+		resp, err := c.send(ctx, body, stream, cred, clientHeader)
+		if err != nil || resp.StatusCode != http.StatusBadRequest || attempt >= len(droppableParams) {
+			return resp, err
+		}
+		errBody, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if rerr != nil {
+			return nil, fmt.Errorf("anthropic: read error body: %w", rerr)
+		}
+		stripped, ok := dropDeprecatedParam(body, errBody)
+		if !ok {
+			resp.Body = io.NopCloser(bytes.NewReader(errBody))
+			return resp, nil
+		}
+		body = stripped
+	}
+}
+
+// droppableParams are the optional sampling params cerber silently removes when
+// Anthropic reports them as deprecated for the requested model.
+var droppableParams = []string{"temperature", "top_p", "top_k"}
+
+// dropDeprecatedParam returns body without the param a 400 errBody names as
+// "`<param>` is deprecated for this model". ok is false when errBody is not that
+// error, the param isn't droppable, or the body doesn't carry it.
+func dropDeprecatedParam(body, errBody []byte) ([]byte, bool) {
+	msg := string(errBody)
+	if !strings.Contains(msg, "is deprecated for this model") {
+		return nil, false
+	}
+	for _, p := range droppableParams {
+		if !strings.Contains(msg, "`"+p+"` is deprecated") {
+			continue
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(body, &m); err != nil {
+			return nil, false
+		}
+		if _, has := m[p]; !has {
+			return nil, false
+		}
+		delete(m, p)
+		out, err := json.Marshal(m)
+		if err != nil {
+			return nil, false
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func (c *Client) send(ctx context.Context, body []byte, stream bool, cred *credential.Credential, clientHeader http.Header) (*http.Response, error) {
 	if cred == nil {
 		return nil, fmt.Errorf("anthropic: nil credential")
 	}

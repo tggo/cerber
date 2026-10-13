@@ -62,6 +62,7 @@ Keep entries terse. When behaviour changes, edit the entry (don't append a secon
 - `Accept: text/event-stream` when streaming, else `application/json`.
 - Only ever contacts the configured Anthropic base URL.
 - OAuth requests carry the Claude Code system prefix (see OAuth entry below).
+- A 400 "`temperature`/`top_p`/`top_k` is deprecated for this model" is never shown to the client: the named param is dropped from the body and the request resent (once per param); other 400s are relayed unchanged.
 **Verified:** `internal/provider/anthropic` tests (mockery HTTPDoer) + live OAuth smoke test — 2026-06-07.
 
 ## OAuth refresh — singleflight + 401 self-heal
