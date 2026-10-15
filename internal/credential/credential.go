@@ -49,6 +49,7 @@ type Credential struct {
 	refreshToken string
 	expiresAt    time.Time
 	refreshGen   uint64 // bumped on every token update; used to dedup refreshes
+	refreshFails int    // consecutive failed refreshes; see NeedsRelogin
 
 	// refreshMu serializes token refresh for this credential so concurrent
 	// requests don't each spend the (single-use, rotating) refresh token — which
@@ -101,6 +102,34 @@ func (c *Credential) NeedsRefresh(now time.Time, skew time.Duration) bool {
 	return !now.Before(c.expiresAt.Add(-skew))
 }
 
+// MaxRefreshFailures is how many consecutive refresh failures mark an OAuth
+// credential as needing a re-login. A rejected refresh token (invalid_grant)
+// does not recover on its own, so past this point retrying only spams the
+// provider and the logs.
+const MaxRefreshFailures = 3
+
+// ErrNeedsRelogin is returned by EnsureFresh for a credential whose refresh
+// token has failed MaxRefreshFailures times in a row.
+var ErrNeedsRelogin = errors.New("credential: oauth refresh token rejected repeatedly; re-login required")
+
+// NeedsRelogin reports whether this OAuth credential's refresh has failed
+// MaxRefreshFailures times in a row. Such a credential is skipped by rotation
+// and not refreshed again until it is re-enabled or reloaded from a new login.
+func (c *Credential) NeedsRelogin() bool {
+	if c.kind != KindOAuth {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.refreshFails >= MaxRefreshFailures
+}
+
+func (c *Credential) setRefreshFails(n int) {
+	c.mu.Lock()
+	c.refreshFails = n
+	c.mu.Unlock()
+}
+
 // updateOAuth replaces the mutable OAuth token state.
 func (c *Credential) updateOAuth(tok OAuthTokens) {
 	c.mu.Lock()
@@ -111,6 +140,7 @@ func (c *Credential) updateOAuth(tok OAuthTokens) {
 	}
 	c.expiresAt = tok.ExpiresAt
 	c.refreshGen++
+	c.refreshFails = 0
 }
 
 // String is a redacted identifier — it never contains secret material.
@@ -170,6 +200,7 @@ type Info struct {
 	Healthy         bool      `json:"healthy"`
 	HealthError     string    `json:"health_error,omitempty"`
 	HealthCheckedAt time.Time `json:"health_checked_at,omitempty"`
+	NeedsRelogin    bool      `json:"needs_relogin,omitempty"` // refresh token dead; skipped until re-login/re-enable
 }
 
 // Store holds a provider's credentials and hands them out round-robin, skipping
@@ -265,7 +296,7 @@ func (s *Store) NextOf(match func(*Credential) bool) (*Credential, error) {
 			e = s.entries[s.idx]
 			s.idx = (s.idx + 1) % n
 		}
-		if e.disabled || now.Before(e.cooldownUntil) {
+		if e.disabled || now.Before(e.cooldownUntil) || e.cred.NeedsRelogin() {
 			continue
 		}
 		if match != nil && !match(e.cred) {
@@ -290,6 +321,9 @@ func (s *Store) SetEnabled(name string, enabled bool) (bool, error) {
 				return true, err
 			}
 			e.disabled = !enabled
+			if enabled {
+				e.cred.setRefreshFails(0) // operator asked for a retry
+			}
 			return true, nil
 		}
 	}
@@ -314,6 +348,7 @@ func (s *Store) List() []Info {
 			Healthy:         e.healthy,
 			HealthError:     e.healthErr,
 			HealthCheckedAt: e.healthAt,
+			NeedsRelogin:    e.cred.NeedsRelogin(),
 		})
 	}
 	return out
@@ -467,11 +502,17 @@ func (s *Store) EnsureFresh(c *Credential, force bool, now time.Time, skew time.
 	if changed {
 		return OAuthTokens{}, false, nil // refreshed by another goroutine while we waited
 	}
+	if c.NeedsRelogin() {
+		return OAuthTokens{}, false, ErrNeedsRelogin
+	}
 	if !force && !c.NeedsRefresh(now, skew) {
 		return OAuthTokens{}, false, nil
 	}
 	tok, err := refresh()
 	if err != nil {
+		c.mu.Lock()
+		c.refreshFails++
+		c.mu.Unlock()
 		return OAuthTokens{}, false, err
 	}
 	c.updateOAuth(tok)

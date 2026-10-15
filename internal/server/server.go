@@ -2096,8 +2096,17 @@ func (s *Server) refreshCredWithin(ctx context.Context, cred *credential.Credent
 		return s.refresher.Refresh(ctx, cred.RefreshToken())
 	})
 	if err != nil {
+		if errors.Is(err, credential.ErrNeedsRelogin) {
+			return false, err // already reported when the threshold was crossed
+		}
 		s.log.Warn("oauth refresh failed", zap.String("credential", cred.Name()),
 			zap.Bool("forced", force), zap.Error(err))
+		if cred.NeedsRelogin() {
+			s.log.Error("oauth refresh token is dead; credential parked until re-login",
+				zap.String("credential", cred.Name()), zap.Int("failures", credential.MaxRefreshFailures))
+			s.creds.SetHealth(cred, false, "re-login required: refresh failed "+
+				strconv.Itoa(credential.MaxRefreshFailures)+" times in a row: "+err.Error())
+		}
 		return false, err
 	}
 	if did {
@@ -2122,12 +2131,12 @@ func (s *Server) RefreshAll(ctx context.Context, ahead time.Duration) {
 		return
 	}
 	for _, c := range s.creds.All() {
-		if !c.NeedsRefresh(s.now(), ahead) {
+		if c.NeedsRelogin() || !c.NeedsRefresh(s.now(), ahead) {
 			continue
 		}
 		s.log.Info("background oauth refresh", zap.String("credential", c.Name()),
 			zap.Time("expires_at", c.ExpiresAt()))
-		if _, err := s.refreshCredWithin(ctx, c, false, ahead); err != nil {
+		if _, err := s.refreshCredWithin(ctx, c, false, ahead); err != nil && !c.NeedsRelogin() {
 			s.creds.SetHealth(c, false, "oauth refresh failed (re-login may be needed): "+err.Error())
 		}
 	}

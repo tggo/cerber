@@ -1811,3 +1811,31 @@ func TestRefreshAll_DisabledAccountSurvivesTime(t *testing.T) {
 		})
 	}
 }
+
+// TestRefreshAll_DeadRefreshTokenStopsRetrying: once the refresh token is dead
+// the keepalive must not hammer the provider every tick for days — it gives up
+// after MaxRefreshFailures, reports re-login, and requests skip the account.
+func TestRefreshAll_DeadRefreshTokenStopsRetrying(t *testing.T) {
+	clock := time.Date(2026, 10, 12, 15, 0, 0, 0, time.UTC)
+	store := oauthStore(t, "a-0", clock.Add(-time.Hour)) // already expired, refresh token dead
+	ref := mocks.NewRefresher(t)
+	ref.EXPECT().Refresh(mock.Anything, mock.Anything).
+		Return(credential.OAuthTokens{}, errors.New(`status 400: {"error":"invalid_grant"}`)).
+		Times(credential.MaxRefreshFailures)
+	up := mocks.NewUpstream(t) // Send must never be called
+	s := New(access.New([]string{clientKey}), store, up, ref, nil)
+	s.now = func() time.Time { return clock }
+
+	for end := clock.Add(72 * time.Hour); clock.Before(end); clock = clock.Add(10 * time.Minute) {
+		s.RefreshAll(context.Background(), 30*time.Minute)
+		_ = do(t, s.Handler(), "POST", "/v1/messages", `{}`, clientKey) // live traffic keeps arriving
+	}
+
+	info := store.List()[0]
+	if !info.NeedsRelogin || info.Healthy || !strings.Contains(info.HealthError, "re-login required") {
+		t.Errorf("info = %+v, want needs_relogin + re-login health error", info)
+	}
+	if rec := do(t, s.Handler(), "POST", "/v1/messages", `{}`, clientKey); rec.Code < 500 {
+		t.Errorf("code %d, want 5xx with no usable account", rec.Code)
+	}
+}

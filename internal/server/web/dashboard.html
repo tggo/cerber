@@ -515,10 +515,12 @@
       const d = await r.json();
       const head = "<tr><th>provider</th><th>name</th><th>kind</th><th>key</th><th>state</th><th>requests</th><th>errors</th><th>5h quota</th><th>7d quota</th><th></th></tr>";
       const body = (d.accounts || []).map(a => {
-        const btn = a.enabled
+        const btn = a.needs_relogin && a.enabled
+          ? `<button data-n="${esc(a.name)}" data-act="enable" title="retry the refresh token once more">retry</button>`
+          : a.enabled
           ? `<button data-n="${esc(a.name)}" data-act="disable">disable</button>`
           : `<button data-n="${esc(a.name)}" data-act="enable">enable</button>`;
-        const state = a.cooling_down ? `<span class="err">cooling</span>` : (a.enabled ? `<span style="color:var(--ok)">on</span>` : `<span class="muted">off</span>`);
+        const state = a.needs_relogin ? `<span class="err" title="${esc(a.health_error||'refresh token rejected; log in again')}">re-login</span>` : a.cooling_down ? `<span class="err">cooling</span>` : (a.enabled ? `<span style="color:var(--ok)">on</span>` : `<span class="muted">off</span>`);
         let key;
         if (!a.health_checked) key = `<span class="muted">—</span>`;
         else if (a.healthy) key = `<span style="color:var(--ok)">✓ valid</span>`;

@@ -1,6 +1,7 @@
 package credential
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -499,4 +500,83 @@ func TestDisabledSetEdgeCases(t *testing.T) {
 	if err := ds2.Set("a", false); err != nil {
 		t.Errorf("enabling an already-enabled name: %v", err)
 	}
+}
+
+func TestEnsureFresh_ParksAfterRepeatedFailures(t *testing.T) {
+	now := time.Unix(1000, 0)
+	newOAuth := func(t *testing.T) (*Store, *Credential) {
+		t.Helper()
+		s, err := NewStore([]config.Credential{{Type: config.CredentialOAuth, Name: "o", AccessToken: "a", RefreshToken: "r", ExpiresAt: now.Add(-time.Minute)}},
+			WithClock(func() time.Time { return now }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, s.All()[0]
+	}
+	boom := errors.New("invalid_grant")
+	fail := func() (OAuthTokens, error) { return OAuthTokens{}, boom }
+	ok := func() (OAuthTokens, error) {
+		return OAuthTokens{AccessToken: "a2", RefreshToken: "r2", ExpiresAt: now.Add(time.Hour)}, nil
+	}
+
+	t.Run("parks after MaxRefreshFailures and stops calling upstream", func(t *testing.T) {
+		s, c := newOAuth(t)
+		calls := 0
+		counting := func() (OAuthTokens, error) { calls++; return fail() }
+		for i := 0; i < MaxRefreshFailures+5; i++ {
+			_, _, _ = s.EnsureFresh(c, false, now, time.Minute, counting)
+		}
+		if calls != MaxRefreshFailures {
+			t.Errorf("refresh called %d times, want %d", calls, MaxRefreshFailures)
+		}
+		if _, _, err := s.EnsureFresh(c, true, now, time.Minute, counting); !errors.Is(err, ErrNeedsRelogin) {
+			t.Errorf("forced refresh err = %v, want ErrNeedsRelogin", err)
+		}
+		if !c.NeedsRelogin() || !s.List()[0].NeedsRelogin {
+			t.Error("credential not reported as needing re-login")
+		}
+		if _, err := s.Next(); !errors.Is(err, ErrNoneAvailable) {
+			t.Errorf("Next err = %v, want parked credential skipped", err)
+		}
+	})
+
+	t.Run("re-enable gives one more chance", func(t *testing.T) {
+		s, c := newOAuth(t)
+		for i := 0; i < MaxRefreshFailures; i++ {
+			_, _, _ = s.EnsureFresh(c, false, now, time.Minute, fail)
+		}
+		if _, err := s.SetEnabled("o", true); err != nil {
+			t.Fatal(err)
+		}
+		if c.NeedsRelogin() {
+			t.Fatal("still parked after re-enable")
+		}
+		if _, did, err := s.EnsureFresh(c, false, now, time.Minute, ok); err != nil || !did {
+			t.Errorf("refresh after re-enable: did=%v err=%v", did, err)
+		}
+	})
+
+	t.Run("success resets the streak", func(t *testing.T) {
+		s, c := newOAuth(t)
+		for i := 0; i < MaxRefreshFailures-1; i++ {
+			_, _, _ = s.EnsureFresh(c, false, now, time.Minute, fail)
+		}
+		_, _, _ = s.EnsureFresh(c, true, now, time.Minute, ok)
+		for i := 0; i < MaxRefreshFailures-1; i++ {
+			_, _, _ = s.EnsureFresh(c, true, now, time.Minute, fail)
+		}
+		if c.NeedsRelogin() {
+			t.Error("non-consecutive failures parked the credential")
+		}
+	})
+
+	t.Run("api key never needs relogin", func(t *testing.T) {
+		s, err := NewStore([]config.Credential{{Type: config.CredentialAPIKey, Name: "k", Key: "sk"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.All()[0].NeedsRelogin() {
+			t.Error("api key reported as needing relogin")
+		}
+	})
 }
