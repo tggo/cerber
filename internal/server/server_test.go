@@ -1673,3 +1673,61 @@ func TestOpenAI_TranslatedCacheSplit(t *testing.T) {
 		t.Errorf("totals = %+v, want input 110, read 79, write 20", tot)
 	}
 }
+
+func TestRefreshAll(t *testing.T) {
+	now := time.Unix(1000, 0)
+	tests := []struct {
+		name       string
+		expiresIn  time.Duration
+		disable    bool
+		refreshErr error
+		wantCalls  int
+		wantToken  string
+		wantHealth bool // whether health was marked unhealthy
+	}{
+		{name: "expiring disabled credential is refreshed", expiresIn: 10 * time.Minute, disable: true, wantCalls: 1, wantToken: "fresh"},
+		{name: "expiring enabled credential is refreshed", expiresIn: 10 * time.Minute, wantCalls: 1, wantToken: "fresh"},
+		{name: "far from expiry is left alone", expiresIn: 2 * time.Hour, wantCalls: 0, wantToken: "stale"},
+		{name: "failure marks health", expiresIn: -time.Hour, refreshErr: errors.New("invalid_grant"), wantCalls: 1, wantToken: "stale", wantHealth: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := oauthStore(t, "stale", now.Add(tt.expiresIn))
+			if tt.disable {
+				if _, err := store.SetEnabled("o", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ref := mocks.NewRefresher(t)
+			s := New(access.New([]string{clientKey}), store, mocks.NewUpstream(t), ref, nil)
+			s.now = func() time.Time { return now }
+			var persisted string
+			s.SetTokenPersister(func(name string, _ credential.OAuthTokens) { persisted = name })
+			if tt.wantCalls > 0 {
+				ref.EXPECT().Refresh(mock.Anything, "refresh-0").
+					Return(credential.OAuthTokens{AccessToken: "fresh", RefreshToken: "refresh-1", ExpiresAt: now.Add(8 * time.Hour)}, tt.refreshErr).
+					Times(tt.wantCalls)
+			}
+			s.RefreshAll(context.Background(), 30*time.Minute)
+
+			if got := store.All()[0].AccessToken(); got != tt.wantToken {
+				t.Errorf("access token = %q, want %q", got, tt.wantToken)
+			}
+			if tt.wantToken == "fresh" && persisted != "o" {
+				t.Errorf("refreshed token not persisted")
+			}
+			info := store.List()[0]
+			if tt.wantHealth && (!info.HealthChecked || info.Healthy || !strings.Contains(info.HealthError, "re-login")) {
+				t.Errorf("health = %+v, want unhealthy with re-login hint", info)
+			}
+			if info.CoolingDown {
+				t.Errorf("background refresh must not sideline the credential")
+			}
+		})
+	}
+}
+
+func TestRefreshAll_NoRefresher(t *testing.T) {
+	s, _ := newServer(t, oauthStore(t, "stale", time.Now().Add(-time.Hour)))
+	s.RefreshAll(context.Background(), time.Minute) // must be a no-op, not panic
+}

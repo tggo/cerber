@@ -2083,10 +2083,16 @@ func (s *Server) relayAnthropicAsOpenAI(w http.ResponseWriter, r *http.Request, 
 // force=true refreshes regardless of expiry (to recover from a 401). It persists
 // + logs on success. Returns whether a refresh actually ran.
 func (s *Server) refreshCred(ctx context.Context, cred *credential.Credential, force bool) (bool, error) {
+	return s.refreshCredWithin(ctx, cred, force, s.refreshSkew)
+}
+
+// refreshCredWithin is refreshCred with an explicit expiry window: a non-forced
+// refresh runs only when the token expires within skew.
+func (s *Server) refreshCredWithin(ctx context.Context, cred *credential.Credential, force bool, skew time.Duration) (bool, error) {
 	if s.refresher == nil || cred.Kind() != credential.KindOAuth {
 		return false, nil
 	}
-	tok, did, err := s.creds.EnsureFresh(cred, force, s.now(), s.refreshSkew, func() (credential.OAuthTokens, error) {
+	tok, did, err := s.creds.EnsureFresh(cred, force, s.now(), skew, func() (credential.OAuthTokens, error) {
 		return s.refresher.Refresh(ctx, cred.RefreshToken())
 	})
 	if err != nil {
@@ -2102,6 +2108,29 @@ func (s *Server) refreshCred(ctx context.Context, cred *credential.Credential, f
 		}
 	}
 	return did, nil
+}
+
+// RefreshAll proactively refreshes every Anthropic OAuth credential whose access
+// token expires within ahead — including disabled and idle ones. Request-time
+// refresh only touches the credential that serves a request, so an account that
+// was disabled (or simply unused) for longer than its refresh token's lifetime
+// would otherwise come back dead (invalid_grant "Refresh token expired").
+// A failure is recorded as the credential's health so the dashboard shows that
+// a re-login is needed; it does not sideline the credential.
+func (s *Server) RefreshAll(ctx context.Context, ahead time.Duration) {
+	if s.refresher == nil || s.creds == nil {
+		return
+	}
+	for _, c := range s.creds.All() {
+		if !c.NeedsRefresh(s.now(), ahead) {
+			continue
+		}
+		s.log.Info("background oauth refresh", zap.String("credential", c.Name()),
+			zap.Time("expires_at", c.ExpiresAt()))
+		if _, err := s.refreshCredWithin(ctx, c, false, ahead); err != nil {
+			s.creds.SetHealth(c, false, "oauth refresh failed (re-login may be needed): "+err.Error())
+		}
+	}
 }
 
 func (s *Server) dispatch(ctx context.Context, match func(*credential.Credential) bool, send func(*credential.Credential) (*http.Response, error)) (*http.Response, string, error) {

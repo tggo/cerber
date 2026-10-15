@@ -467,6 +467,7 @@ func main() {
 		probeInterval = o.ProbeInterval.Std()
 	}
 	startHealthProbe(srv, probeInterval, logger)
+	startTokenKeepalive(srv)
 
 	handler := srv.Handler()
 	logger.Info("cerber starting",
@@ -689,6 +690,25 @@ func startHealthProbe(srv *server.Server, interval time.Duration, logger *zap.Lo
 		defer t.Stop()
 		for range t.C {
 			probe()
+		}
+	}()
+}
+
+// startTokenKeepalive refreshes OAuth tokens in the background (every 10m,
+// anything expiring within 30m) so disabled/idle accounts never let their
+// refresh token lapse.
+func startTokenKeepalive(srv *server.Server) {
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		srv.RefreshAll(ctx, 30*time.Minute)
+	}
+	go func() {
+		run()
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for range t.C {
+			run()
 		}
 	}()
 }
