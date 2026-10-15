@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1730,4 +1731,83 @@ func TestRefreshAll(t *testing.T) {
 func TestRefreshAll_NoRefresher(t *testing.T) {
 	s, _ := newServer(t, oauthStore(t, "stale", time.Now().Add(-time.Hour)))
 	s.RefreshAll(context.Background(), time.Minute) // must be a no-op, not panic
+}
+
+// TestRefreshAll_DisabledAccountSurvivesTime replays the claude2 incident on a
+// virtual clock: an account sits disabled for 3 days while a fake Anthropic
+// issues 8h access tokens and expires a refresh token unused for 24h. With the
+// keepalive ticking every 10 min the account is usable when re-enabled; without
+// it (control) the refresh token lapses and the request fails — proving the test
+// reproduces the bug rather than passing vacuously.
+func TestRefreshAll_DisabledAccountSurvivesTime(t *testing.T) {
+	const (
+		accessTTL  = 8 * time.Hour
+		refreshTTL = 24 * time.Hour
+		tick       = 10 * time.Minute
+		disabled   = 72 * time.Hour
+	)
+	for _, keepalive := range []bool{true, false} {
+		t.Run(fmt.Sprintf("keepalive=%v", keepalive), func(t *testing.T) {
+			start := time.Date(2026, 10, 12, 15, 0, 0, 0, time.UTC)
+			clock := start
+			store := oauthStore(t, "a-0", start.Add(accessTTL))
+			if _, err := store.SetEnabled("o", false); err != nil {
+				t.Fatal(err)
+			}
+
+			// Fake Anthropic token endpoint: rotating single-use refresh tokens
+			// that die when unused for refreshTTL.
+			validRefresh, issuedAt, gen := "refresh-0", start, 0
+			ref := mocks.NewRefresher(t)
+			ref.EXPECT().Refresh(mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, rt string) (credential.OAuthTokens, error) {
+					if rt != validRefresh || clock.Sub(issuedAt) > refreshTTL {
+						return credential.OAuthTokens{}, errors.New(`status 400: {"error":"invalid_grant","error_description":"Refresh token expired"}`)
+					}
+					gen++
+					validRefresh, issuedAt = fmt.Sprintf("refresh-%d", gen), clock
+					return credential.OAuthTokens{AccessToken: fmt.Sprintf("a-%d", gen), RefreshToken: validRefresh, ExpiresAt: clock.Add(accessTTL)}, nil
+				}).Maybe()
+
+			up := mocks.NewUpstream(t)
+			s := New(access.New([]string{clientKey}), store, up, ref, nil)
+			s.now = func() time.Time { return clock }
+
+			for clock.Before(start.Add(disabled)) {
+				clock = clock.Add(tick)
+				if keepalive {
+					s.RefreshAll(context.Background(), 30*time.Minute)
+				}
+			}
+
+			if _, err := store.SetEnabled("o", true); err != nil {
+				t.Fatal(err)
+			}
+			if !keepalive {
+				// Control: the stale token must hit the dead refresh token → 502.
+				if rec := do(t, s.Handler(), "POST", "/v1/messages", `{}`, clientKey); rec.Code != http.StatusBadGateway {
+					t.Fatalf("control: code %d, want 502 (refresh token should have lapsed)", rec.Code)
+				}
+				return
+			}
+			if gen < int(disabled/accessTTL) {
+				t.Errorf("only %d refreshes over %v, want >= %d", gen, disabled, int(disabled/accessTTL))
+			}
+			var sent string
+			up.EXPECT().Send(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				RunAndReturn(func(_ context.Context, _ []byte, _ bool, c *credential.Credential, _ http.Header) (*http.Response, error) {
+					sent = c.AccessToken()
+					return resp(200, "application/json", `{"id":"ok"}`), nil
+				})
+			if rec := do(t, s.Handler(), "POST", "/v1/messages", `{}`, clientKey); rec.Code != 200 {
+				t.Fatalf("after re-enable: code %d, want 200", rec.Code)
+			}
+			if want := fmt.Sprintf("a-%d", gen); sent != want {
+				t.Errorf("sent token %q, want latest %q", sent, want)
+			}
+			if info := store.List()[0]; info.HealthChecked && !info.Healthy {
+				t.Errorf("credential marked unhealthy: %s", info.HealthError)
+			}
+		})
+	}
 }
