@@ -41,6 +41,17 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSaveLoad_ProjectID(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Save(dir, "alice@example.com", Record{AccessToken: "a", ProjectID: "proj-1"}); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := Load(dir)
+	if err != nil || len(creds) != 1 || creds[0].ProjectID != "proj-1" {
+		t.Fatalf("creds = %+v err = %v", creds, err)
+	}
+}
+
 func TestLoad_MissingDir(t *testing.T) {
 	creds, err := Load(filepath.Join(t.TempDir(), "nope"))
 	if err != nil || creds != nil {

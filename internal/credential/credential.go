@@ -43,6 +43,9 @@ type Credential struct {
 	name   string
 	kind   Kind
 	apiKey string // immutable
+	// project is the Cloud Code project an Antigravity OAuth credential is bound
+	// to (not secret; empty for every other provider). Immutable.
+	project string
 
 	mu           sync.RWMutex
 	accessToken  string
@@ -65,6 +68,10 @@ func (c *Credential) Kind() Kind { return c.kind }
 
 // APIKey returns the x-api-key secret (empty unless KindAPIKey).
 func (c *Credential) APIKey() string { return c.apiKey }
+
+// ProjectID returns the Cloud Code project bound to an Antigravity OAuth
+// credential (empty for other providers).
+func (c *Credential) ProjectID() string { return c.project }
 
 // AccessToken returns the current OAuth bearer token (empty unless KindOAuth).
 func (c *Credential) AccessToken() string {
@@ -164,6 +171,7 @@ func newCredential(cc config.Credential, idx int) (*Credential, error) {
 			accessToken:  cc.AccessToken,
 			refreshToken: cc.RefreshToken,
 			expiresAt:    cc.ExpiresAt,
+			project:      cc.ProjectID,
 		}, nil
 	default:
 		return nil, fmt.Errorf("credential %q: unsupported type %q", name, cc.Type)

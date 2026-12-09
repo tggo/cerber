@@ -121,17 +121,21 @@ func validKeyPeriod(p string) bool {
 // are reachable; a nil entry means the provider is disabled. Routing maps model
 // name prefixes to a provider on the OpenAI-compatible endpoint.
 type Providers struct {
-	Anthropic  *Anthropic  `yaml:"anthropic"`
-	OpenAI     *OpenAI     `yaml:"openai"`
-	Gemini     *Gemini     `yaml:"gemini"`
-	Grok       *Grok       `yaml:"grok"`
-	ArliAI     *ArliAI     `yaml:"arliai"`
-	Perplexity *Perplexity `yaml:"perplexity"`
-	ComfyUI    *ComfyUI    `yaml:"comfyui"`
-	Ollama     *Ollama     `yaml:"ollama"`
-	Routing    []Route     `yaml:"routing"`
-	Fallbacks  []Fallback  `yaml:"fallbacks"` // cross-provider/model fallback chains (OpenAI endpoint)
-	Strategy   string      `yaml:"strategy"`  // credential selection: "round-robin" (default) | "fill-first"
+	Anthropic *Anthropic `yaml:"anthropic"`
+	OpenAI    *OpenAI    `yaml:"openai"`
+	Gemini    *Gemini    `yaml:"gemini"`
+	// Antigravity serves gemini* from a Google (Antigravity/agy) subscription via
+	// OAuth tokens written by --agy-login to auth_dir/antigravity. When it has
+	// credentials, gemini* routes here first and falls back to Gemini (API keys).
+	Antigravity *Antigravity `yaml:"antigravity"`
+	Grok        *Grok        `yaml:"grok"`
+	ArliAI      *ArliAI      `yaml:"arliai"`
+	Perplexity  *Perplexity  `yaml:"perplexity"`
+	ComfyUI     *ComfyUI     `yaml:"comfyui"`
+	Ollama      *Ollama      `yaml:"ollama"`
+	Routing     []Route      `yaml:"routing"`
+	Fallbacks   []Fallback   `yaml:"fallbacks"` // cross-provider/model fallback chains (OpenAI endpoint)
+	Strategy    string       `yaml:"strategy"`  // credential selection: "round-robin" (default) | "fill-first"
 	// ModelAliases maps a stable client-facing model name to the canonical model
 	// a provider actually serves (e.g. "opus" -> "claude-opus-4-20250514"). The
 	// alias is resolved before routing and before the request reaches upstream.
@@ -139,7 +143,7 @@ type Providers struct {
 }
 
 // Route maps a model-name prefix to a provider name
-// (anthropic|openai|gemini|grok|arliai|perplexity|comfyui|ollama).
+// (anthropic|openai|gemini|antigravity|grok|arliai|perplexity|comfyui|ollama).
 type Route struct {
 	Prefix   string `yaml:"prefix"`
 	Provider string `yaml:"provider"`
@@ -190,6 +194,15 @@ type Gemini struct {
 	BaseURL     string       `yaml:"base_url"`
 	Timeout     Duration     `yaml:"timeout"`
 	Credentials []Credential `yaml:"credentials"`
+}
+
+// Antigravity configures the Google Cloud Code (v1internal) upstream used by the
+// Antigravity IDE/CLI. Credentials are OAuth-only and live in
+// auth_dir/antigravity (see --agy-login); the OAuth client comes from the
+// AGY_CLIENT_ID / AGY_CLIENT_SECRET env vars.
+type Antigravity struct {
+	BaseURL string   `yaml:"base_url"`
+	Timeout Duration `yaml:"timeout"`
 }
 
 // Grok configures the xAI (Grok) upstream, which is OpenAI-compatible.
@@ -316,6 +329,7 @@ type Credential struct {
 	AccessToken  string         `yaml:"access_token"`  // oauth
 	RefreshToken string         `yaml:"refresh_token"` // oauth
 	ExpiresAt    time.Time      `yaml:"expires_at"`    // oauth (optional)
+	ProjectID    string         `yaml:"project_id"`    // oauth, Antigravity only: Cloud Code project (not secret)
 }
 
 // Defaults applied when the file omits a value.
@@ -338,6 +352,7 @@ const (
 	defaultAnthropicWaitNS = 1800 * time.Second
 	defaultOpenAIBase      = "https://api.openai.com"
 	defaultGeminiBase      = "https://generativelanguage.googleapis.com"
+	defaultAntigravityBase = "https://cloudcode-pa.googleapis.com"
 	defaultGrokBase        = "https://api.x.ai"
 	defaultArliAIBase      = "https://api.arliai.com"
 	defaultPerplexityBase  = "https://api.perplexity.ai"
@@ -367,6 +382,12 @@ func DefaultAnthropic() *Anthropic {
 // DefaultGrok returns a Grok provider config with defaults and no credentials.
 // Used when the config omits the grok block but xAI OAuth tokens are present on
 // disk (auth_dir/xai).
+// DefaultAntigravity returns the Antigravity block used when tokens exist in
+// auth_dir/antigravity but the config has no providers.antigravity entry.
+func DefaultAntigravity() *Antigravity {
+	return &Antigravity{BaseURL: defaultAntigravityBase, Timeout: Duration(defaultProviderWaitNS)}
+}
+
 func DefaultGrok() *Grok {
 	return &Grok{BaseURL: defaultGrokBase, Timeout: Duration(defaultProviderWaitNS)}
 }
@@ -466,6 +487,14 @@ func (c *Config) applyDefaults() {
 			g.Timeout = Duration(defaultProviderWaitNS)
 		}
 	}
+	if a := c.Providers.Antigravity; a != nil {
+		if a.BaseURL == "" {
+			a.BaseURL = defaultAntigravityBase
+		}
+		if a.Timeout == 0 {
+			a.Timeout = Duration(defaultProviderWaitNS)
+		}
+	}
 	if g := c.Providers.Grok; g != nil {
 		if g.BaseURL == "" {
 			g.BaseURL = defaultGrokBase
@@ -536,7 +565,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	p := c.Providers
-	if p.Anthropic == nil && p.OpenAI == nil && p.Gemini == nil && p.Grok == nil && p.ArliAI == nil && p.Perplexity == nil && p.ComfyUI == nil && p.Ollama == nil {
+	if p.Anthropic == nil && p.OpenAI == nil && p.Gemini == nil && p.Antigravity == nil && p.Grok == nil && p.ArliAI == nil && p.Perplexity == nil && p.ComfyUI == nil && p.Ollama == nil {
 		return fmt.Errorf("config: no providers configured")
 	}
 	if p.Anthropic != nil {
@@ -565,6 +594,11 @@ func (c *Config) Validate() error {
 	if p.Gemini != nil {
 		if err := validateCreds("gemini", p.Gemini.BaseURL, p.Gemini.Credentials, true); err != nil {
 			return err
+		}
+	}
+	if a := p.Antigravity; a != nil {
+		if u, err := url.Parse(a.BaseURL); err != nil || u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("config: providers.antigravity.base_url %q is not an absolute URL", a.BaseURL)
 		}
 	}
 	if p.Grok != nil {
@@ -622,9 +656,9 @@ func (c *Config) Validate() error {
 	}
 	for i, r := range p.Routing {
 		switch r.Provider {
-		case "anthropic", "openai", "gemini", "grok", "arliai", "perplexity", "comfyui", "ollama":
+		case "anthropic", "openai", "gemini", "antigravity", "grok", "arliai", "perplexity", "comfyui", "ollama":
 		default:
-			return fmt.Errorf("config: providers.routing[%d].provider %q is not anthropic|openai|gemini|grok|arliai|perplexity|comfyui|ollama", i, r.Provider)
+			return fmt.Errorf("config: providers.routing[%d].provider %q is not anthropic|openai|gemini|antigravity|grok|arliai|perplexity|comfyui|ollama", i, r.Provider)
 		}
 		if strings.TrimSpace(r.Prefix) == "" {
 			return fmt.Errorf("config: providers.routing[%d].prefix is empty", i)

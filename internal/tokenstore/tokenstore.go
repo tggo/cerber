@@ -25,6 +25,7 @@ type Record struct {
 	RefreshToken string    `json:"refresh_token"`
 	Email        string    `json:"email,omitempty"`
 	ExpiresAt    time.Time `json:"expires_at"`
+	ProjectID    string    `json:"project_id,omitempty"` // Antigravity only
 }
 
 // Save writes r as <dir>/<name>.json (0600), creating dir (0700) if needed, and
@@ -84,6 +85,7 @@ func Load(dir string) ([]config.Credential, error) {
 			AccessToken:  r.AccessToken,
 			RefreshToken: r.RefreshToken,
 			ExpiresAt:    r.ExpiresAt,
+			ProjectID:    r.ProjectID,
 		})
 	}
 	return creds, nil

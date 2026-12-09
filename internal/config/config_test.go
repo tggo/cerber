@@ -294,6 +294,21 @@ func TestParse_GrokDefaults(t *testing.T) {
 	}
 }
 
+func TestParse_AntigravityDefaults(t *testing.T) {
+	y := "access: {keys: [k]}\nproviders: {antigravity: {}, routing: [{prefix: gemini, provider: antigravity}]}"
+	c, err := Parse([]byte(y))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	a := c.Providers.Antigravity
+	if a.BaseURL != defaultAntigravityBase || a.Timeout.Std() != defaultProviderWaitNS {
+		t.Errorf("antigravity defaults = %+v", a)
+	}
+	if d := DefaultAntigravity(); d.BaseURL != defaultAntigravityBase || d.Timeout.Std() != defaultProviderWaitNS {
+		t.Errorf("DefaultAntigravity = %+v", d)
+	}
+}
+
 func TestParse_ArliAIDefaults(t *testing.T) {
 	y := "access: {keys: [k]}\nproviders: {arliai: {credentials: [{type: api_key, key: x}]}, routing: [{prefix: Qwen, provider: arliai}]}"
 	c, err := Parse([]byte(y))
@@ -500,16 +515,17 @@ func TestParse_OllamaRouting(t *testing.T) {
 
 func TestParse_ProviderErrors(t *testing.T) {
 	cases := map[string]string{
-		"openai bad url":    "access: {keys: [k]}\nproviders: {openai: {base_url: \"ftp://x\", credentials: [{type: api_key, key: k}]}}",
-		"openai no creds":   "access: {keys: [k]}\nproviders: {openai: {credentials: []}}",
-		"openai bad cred":   "access: {keys: [k]}\nproviders: {openai: {credentials: [{type: api_key}]}}",
-		"gemini bad url":    "access: {keys: [k]}\nproviders: {gemini: {base_url: \"::\", credentials: [{type: api_key, key: k}]}}",
-		"gemini no creds":   "access: {keys: [k]}\nproviders: {gemini: {credentials: []}}",
-		"route bad prov":    "access: {keys: [k]}\nproviders: {openai: {credentials: [{type: api_key, key: k}]}, routing: [{prefix: gpt, provider: bogus}]}",
-		"route no prefix":   "access: {keys: [k]}\nproviders: {openai: {credentials: [{type: api_key, key: k}]}, routing: [{prefix: \"\", provider: openai}]}",
-		"truly no provider": "access: {keys: [k]}\nproviders: {}",
-		"grok no creds":     "access: {keys: [k]}\nproviders: {grok: {credentials: []}}",
-		"ollama bad url":    "access: {keys: [k]}\nproviders: {ollama: {base_url: \"ftp://x\"}}",
+		"openai bad url":      "access: {keys: [k]}\nproviders: {openai: {base_url: \"ftp://x\", credentials: [{type: api_key, key: k}]}}",
+		"openai no creds":     "access: {keys: [k]}\nproviders: {openai: {credentials: []}}",
+		"openai bad cred":     "access: {keys: [k]}\nproviders: {openai: {credentials: [{type: api_key}]}}",
+		"gemini bad url":      "access: {keys: [k]}\nproviders: {gemini: {base_url: \"::\", credentials: [{type: api_key, key: k}]}}",
+		"gemini no creds":     "access: {keys: [k]}\nproviders: {gemini: {credentials: []}}",
+		"route bad prov":      "access: {keys: [k]}\nproviders: {openai: {credentials: [{type: api_key, key: k}]}, routing: [{prefix: gpt, provider: bogus}]}",
+		"route no prefix":     "access: {keys: [k]}\nproviders: {openai: {credentials: [{type: api_key, key: k}]}, routing: [{prefix: \"\", provider: openai}]}",
+		"truly no provider":   "access: {keys: [k]}\nproviders: {}",
+		"grok no creds":       "access: {keys: [k]}\nproviders: {grok: {credentials: []}}",
+		"ollama bad url":      "access: {keys: [k]}\nproviders: {ollama: {base_url: \"ftp://x\"}}",
+		"antigravity bad url": "access: {keys: [k]}\nproviders: {antigravity: {base_url: \"nope\"}}",
 	}
 	for name, y := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -580,3 +580,17 @@ func TestEnsureFresh_ParksAfterRepeatedFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestCredential_ProjectID(t *testing.T) {
+	s, err := NewStore([]config.Credential{
+		{Type: config.CredentialOAuth, Name: "o", AccessToken: "a", ProjectID: "proj-1"},
+		{Type: config.CredentialAPIKey, Name: "k", Key: "x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := s.All()
+	if all[0].ProjectID() != "proj-1" || all[1].ProjectID() != "" {
+		t.Errorf("project ids = %q %q", all[0].ProjectID(), all[1].ProjectID())
+	}
+}

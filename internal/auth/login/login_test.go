@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tggo/cerber/internal/auth/antigravity"
 	"github.com/tggo/cerber/internal/provider/mocks"
 
 	"github.com/stretchr/testify/mock"
@@ -309,5 +310,78 @@ func TestClaude_PortInUseFallsBackToPaste(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "unavailable") {
 		t.Errorf("port fallback not reported: %s", out.String())
+	}
+}
+
+func TestAntigravity_Flow(t *testing.T) {
+	client := antigravity.Client{ID: "cid", Secret: "sec"}
+	body := func(s string) *http.Response {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(s))}
+	}
+	tests := []struct {
+		name      string
+		replies   []string
+		badState  bool
+		wantErr   bool
+		wantEmail string
+	}{
+		{name: "ok", replies: []string{
+			`{"access_token":"a","refresh_token":"r","expires_in":3600}`,
+			`{"email":"alice@example.com"}`,
+			`{"cloudaicompanionProject":"proj-1"}`,
+		}, wantEmail: "alice@example.com"},
+		{name: "no refresh token", replies: []string{`{"access_token":"a"}`}, wantErr: true},
+		{name: "state mismatch", badState: true, wantErr: true},
+		{name: "exchange fails", replies: []string{`{}`}, wantErr: true},
+		{name: "email fails", replies: []string{`{"access_token":"a","refresh_token":"r"}`, `{}`}, wantErr: true},
+		{name: "project fails", replies: []string{`{"access_token":"a","refresh_token":"r"}`, `{"email":"alice@example.com"}`, `x`}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := freePort(t)
+			doer := mocks.NewHTTPDoer(t)
+			i := 0
+			if len(tt.replies) > 0 {
+				doer.EXPECT().Do(mock.Anything).RunAndReturn(func(*http.Request) (*http.Response, error) {
+					r := body(tt.replies[i])
+					i++
+					return r, nil
+				})
+			}
+			open := func(u string) error {
+				pu, _ := url.Parse(u)
+				state := pu.Query().Get("state")
+				if tt.badState {
+					state = "forged"
+				}
+				go func() {
+					resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/oauth-callback?code=abc&state=%s", port, state))
+					if err == nil {
+						_ = resp.Body.Close()
+					}
+				}()
+				return nil
+			}
+			res, err := Antigravity(context.Background(), Options{
+				Port: port, HTTP: doer, OpenURL: open, Timeout: 5 * time.Second, PollInterval: time.Millisecond,
+			}, client, "https://cc.example")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v", err)
+			}
+			if !tt.wantErr && (res.Email != tt.wantEmail || res.ProjectID != "proj-1" || res.Tokens.RefreshToken != "r") {
+				t.Errorf("res = %+v", res)
+			}
+		})
+	}
+}
+
+func TestAntigravity_DefaultsTimeout(t *testing.T) {
+	// Default port may be busy on a dev box; a paste reader keeps the bind
+	// failure non-fatal, and a cancelled context ends the wait.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := Antigravity(ctx, Options{NoBrowser: true, In: strings.NewReader("")}, antigravity.Client{ID: "i", Secret: "s"}, "")
+	if err == nil {
+		t.Fatal("expected context error")
 	}
 }

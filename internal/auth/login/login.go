@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tggo/cerber/internal/auth/antigravity"
 	"github.com/tggo/cerber/internal/auth/claude"
 	"github.com/tggo/cerber/internal/auth/xai"
 	"github.com/tggo/cerber/internal/provider"
@@ -32,8 +33,8 @@ type Options struct {
 	In        io.Reader          // pasted callback URL / code (nil = paste disabled)
 	Now       func() time.Time   // clock (for token expiry)
 	Timeout   time.Duration      // how long to wait for the callback (default 5m)
-	// PollInterval overrides the device-flow poll interval (Grok only). 0 = use
-	// the server-provided interval. Mainly for tests.
+	// PollInterval overrides the device-flow poll interval (Grok) or the
+	// onboardUser poll wait (Antigravity). 0 = default. Mainly for tests.
 	PollInterval time.Duration
 }
 
@@ -70,6 +71,81 @@ func Claude(ctx context.Context, opt Options) (claude.Tokens, error) {
 		return claude.Tokens{}, err
 	}
 
+	authURL := claude.BuildAuthURL(state, pkce, opt.Port)
+	cb, err := awaitCallback(ctx, opt, "/callback", authURL)
+	if err != nil {
+		return claude.Tokens{}, err
+	}
+	if cb.state != "" && cb.state != state {
+		return claude.Tokens{}, fmt.Errorf("login: state mismatch (possible CSRF)")
+	}
+	return claude.Exchange(ctx, opt.HTTP, cb.code, state, pkce.Verifier, opt.Port, opt.Now)
+}
+
+// AntigravityResult is a finished Antigravity login: tokens, the account email
+// and the Cloud Code project the subscription is served from.
+type AntigravityResult struct {
+	Tokens    antigravity.Tokens
+	Email     string
+	ProjectID string
+}
+
+// Antigravity runs the Google authorization-code flow with the Antigravity
+// client (loopback callback on opt.Port, default 51121, or a pasted redirect
+// URL), then looks up the email and discovers the Cloud Code project.
+// baseURL is the Cloud Code origin used for project discovery.
+func Antigravity(ctx context.Context, opt Options, client antigravity.Client, baseURL string) (AntigravityResult, error) {
+	if opt.Port == 0 {
+		opt.Port = antigravity.CallbackPort
+	}
+	if opt.HTTP == nil {
+		opt.HTTP = http.DefaultClient
+	}
+	if opt.OpenURL == nil {
+		opt.OpenURL = openBrowser
+	}
+	if opt.Out == nil {
+		opt.Out = io.Discard
+	}
+	if opt.Timeout == 0 {
+		opt.Timeout = 5 * time.Minute
+	}
+	state, err := antigravity.NewState()
+	if err != nil {
+		return AntigravityResult{}, err
+	}
+	cb, err := awaitCallback(ctx, opt, antigravity.CallbackPath, antigravity.BuildAuthURL(client, state, opt.Port))
+	if err != nil {
+		return AntigravityResult{}, err
+	}
+	// Google always echoes state, so a missing one is as suspect as a wrong one.
+	if cb.state != state {
+		return AntigravityResult{}, fmt.Errorf("login: state mismatch (possible CSRF)")
+	}
+	tok, err := antigravity.Exchange(ctx, opt.HTTP, client, cb.code, opt.Port, opt.Now)
+	if err != nil {
+		return AntigravityResult{}, err
+	}
+	if tok.RefreshToken == "" {
+		return AntigravityResult{}, fmt.Errorf("login: Google returned no refresh token")
+	}
+	email, err := antigravity.FetchEmail(ctx, opt.HTTP, tok.AccessToken)
+	if err != nil {
+		return AntigravityResult{}, err
+	}
+	fmt.Fprintf(opt.Out, "Signed in as %s; discovering the Cloud Code project...\n", email)
+	project, err := antigravity.DiscoverProject(ctx, opt.HTTP, baseURL, tok.AccessToken, opt.PollInterval)
+	if err != nil {
+		return AntigravityResult{}, err
+	}
+	return AntigravityResult{Tokens: tok, Email: email, ProjectID: project}, nil
+}
+
+// awaitCallback serves the loopback redirect on path (and, when opt.In is set,
+// accepts a pasted redirect URL), shows/opens authURL, and returns the first
+// authorization result. It checks error/code but not state — the caller owns
+// the state it generated.
+func awaitCallback(ctx context.Context, opt Options, path, authURL string) (callback, error) {
 	results := make(chan callback, 1)
 
 	// The local callback server is a convenience, not a requirement: when the
@@ -78,13 +154,13 @@ func Claude(ctx context.Context, opt Options) (claude.Tokens, error) {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", opt.Port))
 	if err != nil {
 		if opt.In == nil {
-			return claude.Tokens{}, fmt.Errorf("login: callback port %d unavailable: %w", opt.Port, err)
+			return callback{}, fmt.Errorf("login: callback port %d unavailable: %w", opt.Port, err)
 		}
 		fmt.Fprintf(opt.Out, "(callback port %d unavailable: %v — paste the redirect URL instead)\n", opt.Port, err)
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		cb := callback{code: q.Get("code"), state: q.Get("state"), err: q.Get("error")}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -112,7 +188,6 @@ func Claude(ctx context.Context, opt Options) (claude.Tokens, error) {
 		go readPastedCallback(opt.In, opt.Out, results)
 	}
 
-	authURL := claude.BuildAuthURL(state, pkce, opt.Port)
 	if opt.NoBrowser {
 		fmt.Fprintf(opt.Out, "Open this URL in your browser to authorize cerber:\n\n  %s\n\n", authURL)
 	} else {
@@ -128,20 +203,17 @@ func Claude(ctx context.Context, opt Options) (claude.Tokens, error) {
 
 	select {
 	case <-ctx.Done():
-		return claude.Tokens{}, ctx.Err()
+		return callback{}, ctx.Err()
 	case <-time.After(opt.Timeout):
-		return claude.Tokens{}, fmt.Errorf("login: timed out waiting for callback after %s", opt.Timeout)
+		return callback{}, fmt.Errorf("login: timed out waiting for callback after %s", opt.Timeout)
 	case cb := <-results:
 		if cb.err != "" {
-			return claude.Tokens{}, fmt.Errorf("login: authorization error: %s", cb.err)
+			return callback{}, fmt.Errorf("login: authorization error: %s", cb.err)
 		}
 		if cb.code == "" {
-			return claude.Tokens{}, fmt.Errorf("login: no authorization code received")
+			return callback{}, fmt.Errorf("login: no authorization code received")
 		}
-		if cb.state != "" && cb.state != state {
-			return claude.Tokens{}, fmt.Errorf("login: state mismatch (possible CSRF)")
-		}
-		return claude.Exchange(ctx, opt.HTTP, cb.code, state, pkce.Verifier, opt.Port, opt.Now)
+		return cb, nil
 	}
 }
 
