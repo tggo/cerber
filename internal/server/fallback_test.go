@@ -152,8 +152,11 @@ func TestRoute_GeminiPrefersAntigravity(t *testing.T) {
 	if got := s.route("gemini-2.5-flash"); got != "gemini" {
 		t.Fatalf("without antigravity = %q", got)
 	}
-	registerChatter(t, s, "antigravity")
-	// Even when discovery lists the model under gemini, antigravity wins.
+	agy := providermocks.NewFilteredChatter(t)
+	agy.EXPECT().Name().Return("antigravity").Maybe()
+	agy.EXPECT().Serves("gemini-2.5-flash").Return(true).Maybe()
+	s.RegisterChatter(agy)
+	// Even when discovery lists the model under gemini, an allowed model goes to antigravity.
 	s.setProviderModels("gemini", []string{"gemini-2.5-flash"})
 	if got := s.route("gemini-2.5-flash"); got != "antigravity" {
 		t.Fatalf("with antigravity = %q", got)
@@ -169,21 +172,21 @@ func TestFallback_AntigravityToGemini(t *testing.T) {
 	const body = `{"model":"gemini-3-pro","stream":false,"messages":[{"role":"user","content":"hi"}]}`
 	tests := []struct {
 		name     string
-		agy      func(c *providermocks.Chatter)
+		agy      func(c *providermocks.FilteredChatter)
 		gemini   func(c *providermocks.Chatter)
 		wantCode int
 		wantBody string
 	}{
 		{
 			name: "subscription serves",
-			agy: func(c *providermocks.Chatter) {
+			agy: func(c *providermocks.FilteredChatter) {
 				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(chatterResp(200, `{"id":"agy"}`), nil).Once()
 			},
 			wantCode: 200, wantBody: "agy",
 		},
 		{
 			name: "quota exhausted falls back to api key",
-			agy: func(c *providermocks.Chatter) {
+			agy: func(c *providermocks.FilteredChatter) {
 				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(nil, io.ErrUnexpectedEOF).Once()
 			},
 			gemini: func(c *providermocks.Chatter) {
@@ -193,7 +196,7 @@ func TestFallback_AntigravityToGemini(t *testing.T) {
 		},
 		{
 			name: "5xx falls back",
-			agy: func(c *providermocks.Chatter) {
+			agy: func(c *providermocks.FilteredChatter) {
 				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(chatterResp(503, `{}`), nil).Once()
 			},
 			gemini: func(c *providermocks.Chatter) {
@@ -203,7 +206,7 @@ func TestFallback_AntigravityToGemini(t *testing.T) {
 		},
 		{
 			name: "4xx is terminal",
-			agy: func(c *providermocks.Chatter) {
+			agy: func(c *providermocks.FilteredChatter) {
 				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(chatterResp(400, `{"error":"bad"}`), nil).Once()
 			},
 			wantCode: 400, wantBody: "bad",
@@ -212,8 +215,9 @@ func TestFallback_AntigravityToGemini(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s, _ := newServer(t, newStore(t, 1))
-			agy := providermocks.NewChatter(t)
+			agy := providermocks.NewFilteredChatter(t)
 			agy.EXPECT().Name().Return("antigravity").Maybe()
+			agy.EXPECT().Serves(mock.Anything).Return(true).Maybe()
 			s.RegisterChatter(agy)
 			gem := providermocks.NewChatter(t)
 			gem.EXPECT().Name().Return("gemini").Maybe()
@@ -233,10 +237,29 @@ func TestFallback_AntigravityToGemini(t *testing.T) {
 
 func TestOpenAIAttempts_FallbackNeedsChatter(t *testing.T) {
 	s, _ := newServer(t, newStore(t, 1))
-	registerChatter(t, s, "antigravity")
+	agy := providermocks.NewFilteredChatter(t)
+	agy.EXPECT().Name().Return("antigravity").Maybe()
+	agy.EXPECT().Serves("gemini-x").Return(true).Maybe()
+	agy.EXPECT().Serves(mock.Anything).Return(false).Maybe()
+	s.RegisterChatter(agy)
 	s.SetProviderFallback("antigravity", "gemini") // gemini not registered
 	got := s.openAIAttempts([]string{"gemini-x", "claude-y"})
 	if len(got) != 2 || got[0] != (openAIAttempt{"gemini-x", "antigravity"}) || got[1] != (openAIAttempt{"claude-y", "anthropic"}) {
 		t.Fatalf("attempts = %+v", got)
+	}
+}
+
+func TestRoute_AntigravityOnlyForAllowedModels(t *testing.T) {
+	s, _ := newServer(t, newStore(t, 1))
+	agy := providermocks.NewFilteredChatter(t)
+	agy.EXPECT().Name().Return("antigravity").Maybe()
+	agy.EXPECT().Serves("gemini-4-neon-medium").Return(true)
+	agy.EXPECT().Serves("gemini-2.5-flash").Return(false)
+	s.RegisterChatter(agy)
+	if got := s.route("gemini-4-neon-medium"); got != "antigravity" {
+		t.Fatalf("allowed model routed to %q", got)
+	}
+	if got := s.route("gemini-2.5-flash"); got != "gemini" {
+		t.Fatalf("non-allowed model routed to %q", got)
 	}
 }

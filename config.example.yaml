@@ -104,10 +104,11 @@ providers:
   # Antigravity (agy): gemini* from a Google subscription via OAuth. Log in with
   # `cerber --agy-login` (needs AGY_CLIENT_ID / AGY_CLIENT_SECRET in .env); the
   # token lands in auth_dir/antigravity and this block is then optional. When
-  # logged in, gemini* routes here first and falls back to the gemini API keys
+  # logged in, allowed gemini* models route here first and falls back to the gemini API keys
   # below on 429/5xx/no account.
   # antigravity:
   #   base_url: "https://daily-cloudcode-pa.googleapis.com"
+  #   models: ["gemini-4-*-medium"]   # globs allowed through the subscription (default); other gemini* stay on API keys
   # gemini:
   #   base_url: "https://generativelanguage.googleapis.com"
   #   credentials:

@@ -270,14 +270,13 @@ func (s *Server) route(model string) string {
 			return r.Provider
 		}
 	}
-	// gemini* prefers the Antigravity subscription whenever it is registered,
+	// A gemini* model on the Antigravity allow-list goes to the subscription,
 	// ahead of discovery: both it and the Gemini API advertise the same model
-	// names, and discovery would pick between them at random. Gemini (API
-	// keys) stays reachable as the provider fallback (see SetProviderFallback).
-	if strings.HasPrefix(model, "gemini") {
-		if _, ok := s.chatters["antigravity"]; ok {
-			return "antigravity"
-		}
+	// names, and discovery would pick between them at random. Every other
+	// gemini* model skips Antigravity. Gemini (API keys) stays reachable as the
+	// provider fallback (see SetProviderFallback).
+	if agy, ok := s.chatters["antigravity"].(provider.ModelFilter); ok && agy.Serves(model) {
+		return "antigravity"
 	}
 	// Discovery: route to whichever provider actually advertises this exact model
 	// (from the latest probe), e.g. a local ollama serving "supergemma4-…" or

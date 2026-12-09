@@ -342,3 +342,27 @@ func TestNew_DefaultBase(t *testing.T) {
 		t.Error("default base")
 	}
 }
+
+func TestServes_AllowList(t *testing.T) {
+	p := New("https://cc.example/", nil, nil, nil, nil)
+	if !p.Serves("gemini-2.5-flash") || p.Serves("claude-sonnet-5-5-medium") {
+		t.Fatal("without an allow-list every gemini* (and only gemini*) model is served")
+	}
+	p.SetModels([]string{"gemini-4-*-medium"})
+	for model, want := range map[string]bool{
+		"gemini-4-neon-medium":   true,
+		"gemini-4-carbon-medium": true,
+		"gemini-4-neon-high":     false,
+		"gemini-2.5-flash":       false,
+		"gemini-3.1-flash-lite":  false,
+	} {
+		if got := p.Serves(model); got != want {
+			t.Errorf("Serves(%q) = %v, want %v", model, got, want)
+		}
+	}
+	_, err := p.Chat(context.Background(), []byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"hi"}]}`), false, nil)
+	var bad *provider.BadRequestError
+	if !errors.As(err, &bad) {
+		t.Fatalf("model off the allow-list: err = %v, want BadRequestError", err)
+	}
+}

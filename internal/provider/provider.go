@@ -51,6 +51,19 @@ type Prober interface {
 	ProbeCredential(ctx context.Context, c *credential.Credential) (models []string, err error)
 }
 
+// ModelFilter is an optional capability: a provider that serves only some of
+// the models its prefix would match (Antigravity: an allow-list of globs).
+// The server routes a model to it only when Serves returns true.
+type ModelFilter interface {
+	Serves(model string) bool
+}
+
+// FilteredChatter is a Chatter with a ModelFilter (declared for mocking).
+type FilteredChatter interface {
+	Chatter
+	ModelFilter
+}
+
 // BaseURLer is an optional capability exposing a provider's upstream base URL
 // for the management UI (safe to display).
 type BaseURLer interface {

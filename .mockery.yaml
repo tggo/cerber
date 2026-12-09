@@ -13,6 +13,7 @@ packages:
     interfaces:
       HTTPDoer:
       Chatter:
+      FilteredChatter:
   github.com/tggo/cerber/internal/server:
     interfaces:
       Upstream:

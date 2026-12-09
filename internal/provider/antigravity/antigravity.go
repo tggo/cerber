@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,29 @@ type Provider struct {
 	refresh  RefreshFunc
 	persist  PersistFunc
 	now      func() time.Time
+	models   []string // path.Match allow-list; empty = every gemini* model
+}
+
+// SetModels restricts the provider to models matching any of the globs
+// (path.Match syntax, e.g. "gemini-4-*-medium"). Call before serving.
+func (p *Provider) SetModels(globs []string) { p.models = globs }
+
+// Serves reports whether model may go through the subscription: it must be a
+// gemini* model and match the allow-list (when one is set). The server routes
+// only such models here; everything else stays on the Gemini API keys.
+func (p *Provider) Serves(model string) bool {
+	if !strings.HasPrefix(model, "gemini") {
+		return false
+	}
+	if len(p.models) == 0 {
+		return true
+	}
+	for _, g := range p.models {
+		if ok, _ := path.Match(g, model); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // New builds a Provider. refresh is required for OAuth credentials to outlive
@@ -162,7 +186,7 @@ func (p *Provider) ProbeCredential(ctx context.Context, c *credential.Credential
 	}
 	models := make([]string, 0, len(out.Models))
 	for id := range out.Models {
-		if strings.HasPrefix(id, "gemini") {
+		if p.Serves(id) {
 			models = append(models, id)
 		}
 	}
@@ -177,6 +201,9 @@ func (p *Provider) Chat(ctx context.Context, body []byte, stream bool, _ http.He
 	geminiBody, model, _, err := p.tr.OpenAIToGemini(body)
 	if err != nil {
 		return nil, &provider.BadRequestError{Err: err}
+	}
+	if !p.Serves(model) {
+		return nil, &provider.BadRequestError{Err: fmt.Errorf("antigravity: model %q is not in providers.antigravity.models", model)}
 	}
 	path := "/v1internal:generateContent"
 	if stream {

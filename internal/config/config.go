@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -203,7 +204,14 @@ type Gemini struct {
 type Antigravity struct {
 	BaseURL string   `yaml:"base_url"`
 	Timeout Duration `yaml:"timeout"`
+	// Models are path.Match globs of the models allowed through the
+	// subscription (default DefaultAntigravityModels). Every other model,
+	// gemini* included, stays on the Gemini API keys.
+	Models []string `yaml:"models"`
 }
+
+// DefaultAntigravityModels is the allow-list used when providers.antigravity.models is empty.
+var DefaultAntigravityModels = []string{"gemini-4-*-medium"}
 
 // Grok configures the xAI (Grok) upstream, which is OpenAI-compatible.
 type Grok struct {
@@ -385,7 +393,7 @@ func DefaultAnthropic() *Anthropic {
 // DefaultAntigravity returns the Antigravity block used when tokens exist in
 // auth_dir/antigravity but the config has no providers.antigravity entry.
 func DefaultAntigravity() *Antigravity {
-	return &Antigravity{BaseURL: defaultAntigravityBase, Timeout: Duration(defaultProviderWaitNS)}
+	return &Antigravity{BaseURL: defaultAntigravityBase, Timeout: Duration(defaultProviderWaitNS), Models: DefaultAntigravityModels}
 }
 
 func DefaultGrok() *Grok {
@@ -490,6 +498,9 @@ func (c *Config) applyDefaults() {
 	if a := c.Providers.Antigravity; a != nil {
 		if a.BaseURL == "" {
 			a.BaseURL = defaultAntigravityBase
+		}
+		if len(a.Models) == 0 {
+			a.Models = DefaultAntigravityModels
 		}
 		if a.Timeout == 0 {
 			a.Timeout = Duration(defaultProviderWaitNS)
@@ -599,6 +610,11 @@ func (c *Config) Validate() error {
 	if a := p.Antigravity; a != nil {
 		if u, err := url.Parse(a.BaseURL); err != nil || u.Scheme == "" || u.Host == "" {
 			return fmt.Errorf("config: providers.antigravity.base_url %q is not an absolute URL", a.BaseURL)
+		}
+		for i, m := range a.Models {
+			if _, err := path.Match(m, ""); err != nil || m == "" {
+				return fmt.Errorf("config: providers.antigravity.models[%d] %q is not a valid glob", i, m)
+			}
 		}
 	}
 	if p.Grok != nil {

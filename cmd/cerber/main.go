@@ -506,6 +506,7 @@ func main() {
 						logger.Warn("persist refreshed antigravity token", zap.String("credential", name), zap.Error(perr))
 					}
 				})
+			agyProv.SetModels(ac.Models)
 			srv.RegisterChatter(agyProv)
 			srv.RegisterProviderStore(agyprovider.Name, astore)
 			srv.SetProviderFallback(agyprovider.Name, "gemini")
