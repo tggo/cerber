@@ -352,7 +352,7 @@ const (
 	defaultAnthropicWaitNS = 1800 * time.Second
 	defaultOpenAIBase      = "https://api.openai.com"
 	defaultGeminiBase      = "https://generativelanguage.googleapis.com"
-	defaultAntigravityBase = "https://cloudcode-pa.googleapis.com"
+	defaultAntigravityBase = "https://daily-cloudcode-pa.googleapis.com"
 	defaultGrokBase        = "https://api.x.ai"
 	defaultArliAIBase      = "https://api.arliai.com"
 	defaultPerplexityBase  = "https://api.perplexity.ai"

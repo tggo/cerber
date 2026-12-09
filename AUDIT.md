@@ -16,7 +16,7 @@ Reference checkouts (read-only): `~/code/CLIProxyAPI`, `~/code/cpa-usage-keeper`
 
 Enumerated every `http(s)://` literal in the Go sources. After removing test placeholders (`example.com`, `*.example.*`, `proxy.local`, `127.0.0.1`, `localhost`), the real outbound hosts are **all legitimate provider endpoints**:
 
-- Google: `www.googleapis.com`, `cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`, `aiplatform.googleapis.com`, `serviceusage.googleapis.com`
+- Google: `www.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`, `aiplatform.googleapis.com`, `serviceusage.googleapis.com`
 - Anthropic: `api.anthropic.com`
 - OpenAI / Codex: `api.openai.com`, `auth.openai.com`, `chatgpt.com`, `openai.com`
 - xAI / Grok: `auth.x.ai`, `vidgen.x.ai`, `cli-chat-proxy.grok.com`
@@ -43,7 +43,7 @@ Read `internal/auth/antigravity/*` and `internal/runtime/executor/antigravity_ex
 - `accounts.google.com` — consent page, opened in the operator's browser by `--agy-login` (cerber itself never calls it).
 - `oauth2.googleapis.com/token` — code exchange and refresh.
 - `www.googleapis.com/oauth2/v2/userinfo` — account email, once at login.
-- `providers.antigravity.base_url` (default `cloudcode-pa.googleapis.com`) — `v1internal:loadCodeAssist` / `:onboardUser` (login), `:generateContent` / `:streamGenerateContent` (chat), `:fetchAvailableModels` (probe).
+- `providers.antigravity.base_url` (default `daily-cloudcode-pa.googleapis.com`) — `v1internal:loadCodeAssist` / `:onboardUser` (login), `:generateContent` / `:streamGenerateContent` (chat), `:fetchAvailableModels` (probe).
 
-Dropped from upstream: the runtime "latest Antigravity version" fetch that feeds the User-Agent (cerber pins one UA string), the `daily-cloudcode-pa` / sandbox base-URL failover, and the credit/quota hint polling. The OAuth client id/secret are **not** in the repo; they come from `AGY_CLIENT_ID` / `AGY_CLIENT_SECRET` in the gitignored `.env`.
+Dropped from upstream: the runtime "latest Antigravity version" fetch that feeds the User-Agent (cerber pins one UA string), the cloudcode-pa / sandbox base-URL failover, and the credit/quota hint polling. The OAuth client id/secret are **not** in the repo; they come from `AGY_CLIENT_ID` / `AGY_CLIENT_SECRET` in the gitignored `.env`.
 

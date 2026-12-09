@@ -47,6 +47,9 @@ type geminiPart struct {
 	InlineData       *geminiInlineData       `json:"inlineData,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
+	// Thought marks a reasoning part (thinking models via Antigravity); it is
+	// never copied into the OpenAI answer text.
+	Thought bool `json:"thought,omitempty"`
 }
 
 type geminiFunctionCall struct {
@@ -233,7 +236,9 @@ func (t *Translator) GeminiToOpenAI(body []byte, model string) ([]byte, error) {
 	finish := ""
 	if len(in.Candidates) > 0 {
 		for _, p := range in.Candidates[0].Content.Parts {
-			text.WriteString(p.Text)
+			if !p.Thought {
+				text.WriteString(p.Text)
+			}
 			if p.FunctionCall != nil {
 				calls = append(calls, geminiCallToOpenAI(*p.FunctionCall, len(calls)))
 			}
@@ -365,7 +370,7 @@ func (t *Translator) StreamGeminiToOpenAI(w io.Writer, r io.Reader, model string
 		}
 		if len(ev.Candidates) > 0 {
 			for _, p := range ev.Candidates[0].Content.Parts {
-				if p.Text != "" {
+				if p.Text != "" && !p.Thought {
 					if err := emit(openaiStreamChoice{Index: 0, Delta: openaiDelta{Content: p.Text}}); err != nil {
 						return err
 					}

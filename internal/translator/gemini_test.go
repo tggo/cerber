@@ -1,6 +1,7 @@
 package translator
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -154,5 +155,25 @@ func TestStreamGeminiToOpenAI_WriteError(t *testing.T) {
 	in := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n"
 	if err := fixedTr().StreamGeminiToOpenAI(&errWriter{ok: 0}, strings.NewReader(in), "g", nil); err == nil {
 		t.Fatal("expected write error")
+	}
+}
+
+func TestGeminiThoughtPartsDropped(t *testing.T) {
+	tr := New()
+	in := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"thinking..."},{"text":"pong"}]},"finishReason":"STOP"}]}`)
+	out, err := tr.GeminiToOpenAI(in, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"content":"pong"`) || strings.Contains(string(out), "thinking") {
+		t.Fatalf("thought leaked or answer missing: %s", out)
+	}
+	var buf bytes.Buffer
+	sse := "data: " + string(in) + "\n\n"
+	if err := tr.StreamGeminiToOpenAI(&buf, strings.NewReader(sse), "m", nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "thinking") || !strings.Contains(buf.String(), "pong") {
+		t.Fatalf("stream: %s", buf.String())
 	}
 }

@@ -31,14 +31,14 @@ const (
 	AuthURL      = "https://accounts.google.com/o/oauth2/v2/auth"
 	TokenURL     = "https://oauth2.googleapis.com/token"
 	UserInfoURL  = "https://www.googleapis.com/oauth2/v2/userinfo?alt=json"
-	DefaultBase  = "https://cloudcode-pa.googleapis.com"
+	DefaultBase  = "https://daily-cloudcode-pa.googleapis.com"
 	CallbackPort = 51121
 	CallbackPath = "/oauth-callback"
 
 	// UserAgent is what the Antigravity client sends to Cloud Code. The
 	// upstream gates the subscription on it, so it is a fixed, pinned string —
 	// cerber never fetches a "latest version" from anywhere.
-	UserAgent = "antigravity/1.21.9 darwin/arm64"
+	UserAgent = "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"
 )
 
 // Scopes requested by the Antigravity client.

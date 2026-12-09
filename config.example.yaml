@@ -107,7 +107,7 @@ providers:
   # logged in, gemini* routes here first and falls back to the gemini API keys
   # below on 429/5xx/no account.
   # antigravity:
-  #   base_url: "https://cloudcode-pa.googleapis.com"
+  #   base_url: "https://daily-cloudcode-pa.googleapis.com"
   # gemini:
   #   base_url: "https://generativelanguage.googleapis.com"
   #   credentials:
