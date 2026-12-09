@@ -215,7 +215,7 @@ Keep entries terse. When behaviour changes, edit the entry (don't append a secon
 - Tokens: refreshed when within 5 min of expiry, and once more on a 401 before the account is rotated out; the background keepalive (10 min) refreshes anything expiring within 30 min. Refreshed tokens are written back to the same file, keeping email and project. A failed keepalive refresh marks the account unhealthy.
 - Probe: `v1internal:fetchAvailableModels` with the account's project; only `gemini*` model ids are reported, so discovery never routes `claude*` to antigravity. 401/403 → credential invalid.
 - Only `/v1/chat/completions` (same surface as the Gemini provider); compat=raw on a gemini* model is 400.
-**Verified:** unit tests — `internal/auth/antigravity` (93%), `internal/provider/antigravity` (94%), `internal/auth/login` Antigravity flow, server routing/fallback tests — 2026-12-09. **Live check pending** (real `--agy-login` + a gemini* request through the subscription).
+**Verified:** unit tests — `internal/auth/antigravity` (93%), `internal/provider/antigravity` (94%), `internal/auth/login` Antigravity flow, server routing/fallback tests — 2026-12-09. Live: real `--agy-login` on a free-tier consumer account; `gemini-4-neon-medium`, `gemini-4-carbon-medium`, `gemini-3.1-flash-lite` answered through the subscription on the deployed instance, non-stream and stream, with no API-key fallback in the logs — 2026-12-09.
 
 ## Claude Code login (`--claude-login`) + token persistence
 **What:** an interactive OAuth flow that logs into Claude Code and saves the tokens to disk, loaded at startup and refreshed in place.
