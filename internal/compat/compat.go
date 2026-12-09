@@ -63,5 +63,5 @@ func ParseMode(s string, def Mode) (Mode, error) {
 // so the request body is rebuilt by the translator rather than forwarded. Raw
 // mode is impossible for these.
 func Translating(target string) bool {
-	return target == "anthropic" || target == "gemini"
+	return target == "anthropic" || target == "gemini" || target == "antigravity"
 }

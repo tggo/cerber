@@ -84,6 +84,10 @@ providers:
     credentials:
       - { type: api_key, name: openai, key: "${OPENAI_KEY}" }
 
+  # Antigravity (agy): gemini* via the Google subscription (cerber --agy-login,
+  # AGY_CLIENT_ID/AGY_CLIENT_SECRET in .env). The gemini API keys below are
+  # only the fallback (429/5xx/no account on the subscription).
+  antigravity: {}
   gemini:
     credentials:
       - { type: api_key, name: gemini, key: "${GEMINI_KEY}" }

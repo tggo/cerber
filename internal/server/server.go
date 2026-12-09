@@ -69,16 +69,19 @@ type Refresher interface {
 
 // Server holds the wired dependencies for the HTTP API.
 type Server struct {
-	access         *access.Checker
-	creds          *credential.Store
-	upstream       Upstream
-	refresher      Refresher
-	tr             *translator.Translator
-	log            *zap.Logger
-	usage          *usage.Tracker
-	quota          *quota.Tracker
-	metrics        *metrics.Metrics
-	chatters       map[string]provider.Chatter
+	access    *access.Checker
+	creds     *credential.Store
+	upstream  Upstream
+	refresher Refresher
+	tr        *translator.Translator
+	log       *zap.Logger
+	usage     *usage.Tracker
+	quota     *quota.Tracker
+	metrics   *metrics.Metrics
+	chatters  map[string]provider.Chatter
+	// provFallback maps a provider to the provider that serves the SAME model
+	// when it fails retryably (e.g. antigravity subscription → gemini API keys).
+	provFallback   map[string]string
 	provStores     map[string]*credential.Store // provider name -> its credential store (for the accounts view)
 	provMu         sync.Mutex
 	provModels     map[string][]string // provider name -> discovered model IDs (from ProbeAll)
@@ -150,6 +153,17 @@ func (s *Server) SetUsageTracker(t *usage.Tracker) { s.usage = t }
 // RegisterChatter adds an extra provider reachable from the OpenAI-compatible
 // endpoint, keyed by its Name (e.g. "openai", "gemini").
 func (s *Server) RegisterChatter(c provider.Chatter) { s.chatters[c.Name()] = c }
+
+// SetProviderFallback makes a retryable failure on provider from (no
+// credential available, 401/403/429 on every account, transport error, 5xx)
+// retry the same model on provider to before any configured model fallback.
+// Used for antigravity → gemini. Call before Handler().
+func (s *Server) SetProviderFallback(from, to string) {
+	if s.provFallback == nil {
+		s.provFallback = map[string]string{}
+	}
+	s.provFallback[from] = to
+}
 
 // RegisterProviderStore records a provider's credential store under a name so the
 // accounts view and enable/disable cover every provider, not just Anthropic.
@@ -254,6 +268,15 @@ func (s *Server) route(model string) string {
 	for _, r := range s.routes {
 		if strings.HasPrefix(model, r.Prefix) {
 			return r.Provider
+		}
+	}
+	// gemini* prefers the Antigravity subscription whenever it is registered,
+	// ahead of discovery: both it and the Gemini API advertise the same model
+	// names, and discovery would pick between them at random. Gemini (API
+	// keys) stays reachable as the provider fallback (see SetProviderFallback).
+	if strings.HasPrefix(model, "gemini") {
+		if _, ok := s.chatters["antigravity"]; ok {
+			return "antigravity"
 		}
 	}
 	// Discovery: route to whichever provider actually advertises this exact model
@@ -940,7 +963,7 @@ func (s *Server) handleLLMDoc(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "## Model routing\n\n")
 	fmt.Fprintf(&b, "Just set `model`; cerber routes by name:\n\n")
 	fmt.Fprintf(&b, "- `gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → OpenAI\n")
-	fmt.Fprintf(&b, "- `gemini*` → Gemini\n")
+	fmt.Fprintf(&b, "- `gemini*` → Gemini (the Antigravity subscription when logged in, falling back to Gemini API keys)\n")
 	fmt.Fprintf(&b, "- `grok*` → xAI (Grok)\n")
 	fmt.Fprintf(&b, "- `sonar*` → Perplexity (web-grounded)\n")
 	fmt.Fprintf(&b, "- `comfyui-*` → a local GGUF model inside ComfyUI (see below)\n")
@@ -1092,7 +1115,7 @@ func (s *Server) handleDocs(w http.ResponseWriter, r *http.Request) {
 	// Routing + aliases
 	p(`<h2 id="routing">Model routing &amp; aliases</h2>`)
 	p(`<p>Just set <code>model</code>; cerber routes by name:</p><table><tr><th>Model prefix</th><th>Provider</th></tr>`)
-	for _, rr := range [][2]string{{"gpt*, o1*, o3*, o4*, chatgpt*", "OpenAI"}, {"gemini*", "Gemini"}, {"grok*", "xAI (Grok)"}, {"sonar*", "Perplexity"}, {"comfyui-*", "local GGUF inside ComfyUI"}, {"claude*", "Anthropic"}, {"(discovered local names)", "ollama / vLLM"}} {
+	for _, rr := range [][2]string{{"gpt*, o1*, o3*, o4*, chatgpt*", "OpenAI"}, {"gemini*", "Gemini (Antigravity subscription, then API key)"}, {"grok*", "xAI (Grok)"}, {"sonar*", "Perplexity"}, {"comfyui-*", "local GGUF inside ComfyUI"}, {"claude*", "Anthropic"}, {"(discovered local names)", "ollama / vLLM"}} {
 		p(`<tr><td><code>%s</code></td><td>%s</td></tr>`, rr[0], rr[1])
 	}
 	p(`</table><p class="mut">Configured <code>routing</code> prefixes and discovered model names take precedence; an unmatched model → <code>400</code>.</p>`)
@@ -1867,14 +1890,34 @@ func (s *Server) handleOpenAI(w http.ResponseWriter, r *http.Request) {
 	// Try the requested model, then any fallback targets, until one succeeds or is
 	// a non-retryable (client) error. Fallback only kicks in before any bytes are
 	// written, so a started stream is never re-attempted.
-	targets := s.dropBlocked(s.openAITargets(r, model))
-	for i, tgt := range targets {
-		if s.tryOpenAITarget(w, r, body, tgt, stream, i == len(targets)-1, mode) {
+	attempts := s.openAIAttempts(s.dropBlocked(s.openAITargets(r, model)))
+	for i, at := range attempts {
+		if s.tryOpenAITarget(w, r, body, at.model, at.provider, stream, i == len(attempts)-1, mode) {
 			return
 		}
 		s.log.Info("openai fallback: target failed, trying next",
-			zap.String("failed_model", tgt))
+			zap.String("failed_model", at.model), zap.String("failed_provider", at.provider))
 	}
+}
+
+// openAIAttempt is one (model, provider) pair to try.
+type openAIAttempt struct{ model, provider string }
+
+// openAIAttempts expands fallback models into (model, provider) attempts: each
+// model on its routed provider, then — if that provider has a provider
+// fallback with a registered chatter — the same model on the fallback.
+func (s *Server) openAIAttempts(models []string) []openAIAttempt {
+	out := make([]openAIAttempt, 0, len(models))
+	for _, m := range models {
+		p := s.route(m)
+		out = append(out, openAIAttempt{model: m, provider: p})
+		if fb := s.provFallback[p]; fb != "" {
+			if _, ok := s.chatters[fb]; ok {
+				out = append(out, openAIAttempt{model: m, provider: fb})
+			}
+		}
+	}
+	return out
 }
 
 // openAITargets returns the ordered models to try for an OpenAI request: the
@@ -1910,8 +1953,8 @@ func (s *Server) openAITargets(r *http.Request, model string) []string {
 // A retryable failure is: no credential available / transport error, or an
 // upstream 5xx. Client (4xx) errors and successes are terminal. last marks the
 // final target, after which even retryable failures are surfaced to the client.
-func (s *Server) tryOpenAITarget(w http.ResponseWriter, r *http.Request, body []byte, tgtModel string, stream, last bool, mode compat.Mode) bool {
-	target := s.route(tgtModel)
+// target is the provider to use (from openAIAttempts).
+func (s *Server) tryOpenAITarget(w http.ResponseWriter, r *http.Request, body []byte, tgtModel, target string, stream, last bool, mode compat.Mode) bool {
 	if target == "" {
 		if last {
 			s.record(r.Context(), usage.Event{Model: tgtModel, IsError: true})

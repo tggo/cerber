@@ -35,12 +35,13 @@ Legend: ✅ done · 🟡 partial · ❌ not yet
 | Anthropic / Claude | ✅ | api_key + OAuth (refresh + Claude Code spoof) |
 | OpenAI | ✅ | api_key (passthrough) |
 | Gemini | ✅ | api_key (OpenAI↔Gemini translate) |
+| Antigravity (agy, Google subscription) | ✅ | OAuth (`--agy-login`); gemini* routes here first, falls back to Gemini api_key |
 | Grok / xAI | ✅ | api_key + OAuth (Grok Build / SuperGrok subscription, device flow) |
 | ArliAI | ✅ | api_key (OpenAI-compatible passthrough; models via discovery) |
 | ComfyUI (local GGUF via [comfyui-cerber-llm](https://github.com/tggo/comfyui-cerber-llm)) | ✅ | keyless; `comfyui-<model>`, text chat only, one GPU shared with image workflows |
 | Perplexity | ✅ | api_key (sonar* chat at /chat/completions; Agent API models via discovery on /v1/responses; Search API as /v1/search) |
 | Ollama / vLLM (local) | ✅ | keyless (OpenAI-compatible passthrough) |
-| Codex, Kimi, Vertex, Antigravity, Gemini-CLI OAuth, OpenRouter | ❌ | |
+| Codex, Kimi, Vertex, Gemini-CLI OAuth, OpenRouter | ❌ | |
 
 ## Credentials & orchestration
 
@@ -69,6 +70,7 @@ Legend: ✅ done · 🟡 partial · ❌ not yet
 | Separate management key for /admin | ✅ `access.management_key` |
 | Interactive `--claude-login` (PKCE) | ✅ |
 | Interactive `--xai-login` (OAuth device flow, SuperGrok) | ✅ |
+| Interactive `--agy-login` (Google auth code, Antigravity) | ✅ |
 | Per-provider OAuth logins (codex/gemini/kimi) | ❌ |
 
 ## Observability (cpa-usage-keeper territory)

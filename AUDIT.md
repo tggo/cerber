@@ -35,3 +35,15 @@ Enumerated every `http(s)://` literal in the Go sources. After removing test pla
 ## Per-slice notes
 
 (filled in as each provider slice is built)
+
+### Antigravity (agy) — 2026-12-09
+
+Read `internal/auth/antigravity/*` and `internal/runtime/executor/antigravity_executor.go` as protocol spec only. cerber's outbound hosts for this slice:
+
+- `accounts.google.com` — consent page, opened in the operator's browser by `--agy-login` (cerber itself never calls it).
+- `oauth2.googleapis.com/token` — code exchange and refresh.
+- `www.googleapis.com/oauth2/v2/userinfo` — account email, once at login.
+- `providers.antigravity.base_url` (default `cloudcode-pa.googleapis.com`) — `v1internal:loadCodeAssist` / `:onboardUser` (login), `:generateContent` / `:streamGenerateContent` (chat), `:fetchAvailableModels` (probe).
+
+Dropped from upstream: the runtime "latest Antigravity version" fetch that feeds the User-Agent (cerber pins one UA string), the `daily-cloudcode-pa` / sandbox base-URL failover, and the credit/quota hint polling. The OAuth client id/secret are **not** in the repo; they come from `AGY_CLIENT_ID` / `AGY_CLIENT_SECRET` in the gitignored `.env`.
+

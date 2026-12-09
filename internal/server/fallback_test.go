@@ -145,3 +145,98 @@ func TestFallback_AllExhausted(t *testing.T) {
 		t.Fatalf("all-exhausted result = %d, want 503", rec.Code)
 	}
 }
+
+func TestRoute_GeminiPrefersAntigravity(t *testing.T) {
+	s, _ := newServer(t, newStore(t, 1))
+	registerChatter(t, s, "gemini")
+	if got := s.route("gemini-2.5-flash"); got != "gemini" {
+		t.Fatalf("without antigravity = %q", got)
+	}
+	registerChatter(t, s, "antigravity")
+	// Even when discovery lists the model under gemini, antigravity wins.
+	s.setProviderModels("gemini", []string{"gemini-2.5-flash"})
+	if got := s.route("gemini-2.5-flash"); got != "antigravity" {
+		t.Fatalf("with antigravity = %q", got)
+	}
+	// A configured route still overrides.
+	s.SetRoutes([]config.Route{{Prefix: "gemini", Provider: "gemini"}})
+	if got := s.route("gemini-2.5-flash"); got != "gemini" {
+		t.Fatalf("configured route = %q", got)
+	}
+}
+
+func TestFallback_AntigravityToGemini(t *testing.T) {
+	const body = `{"model":"gemini-3-pro","stream":false,"messages":[{"role":"user","content":"hi"}]}`
+	tests := []struct {
+		name     string
+		agy      func(c *providermocks.Chatter)
+		gemini   func(c *providermocks.Chatter)
+		wantCode int
+		wantBody string
+	}{
+		{
+			name: "subscription serves",
+			agy: func(c *providermocks.Chatter) {
+				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(chatterResp(200, `{"id":"agy"}`), nil).Once()
+			},
+			wantCode: 200, wantBody: "agy",
+		},
+		{
+			name: "quota exhausted falls back to api key",
+			agy: func(c *providermocks.Chatter) {
+				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(nil, io.ErrUnexpectedEOF).Once()
+			},
+			gemini: func(c *providermocks.Chatter) {
+				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(chatterResp(200, `{"id":"key"}`), nil).Once()
+			},
+			wantCode: 200, wantBody: "key",
+		},
+		{
+			name: "5xx falls back",
+			agy: func(c *providermocks.Chatter) {
+				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(chatterResp(503, `{}`), nil).Once()
+			},
+			gemini: func(c *providermocks.Chatter) {
+				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(chatterResp(200, `{"id":"key"}`), nil).Once()
+			},
+			wantCode: 200, wantBody: "key",
+		},
+		{
+			name: "4xx is terminal",
+			agy: func(c *providermocks.Chatter) {
+				c.EXPECT().Chat(mock.Anything, mock.Anything, false, mock.Anything).Return(chatterResp(400, `{"error":"bad"}`), nil).Once()
+			},
+			wantCode: 400, wantBody: "bad",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := newServer(t, newStore(t, 1))
+			agy := providermocks.NewChatter(t)
+			agy.EXPECT().Name().Return("antigravity").Maybe()
+			s.RegisterChatter(agy)
+			gem := providermocks.NewChatter(t)
+			gem.EXPECT().Name().Return("gemini").Maybe()
+			s.RegisterChatter(gem)
+			s.SetProviderFallback("antigravity", "gemini")
+			tt.agy(agy)
+			if tt.gemini != nil {
+				tt.gemini(gem)
+			}
+			rec := do(t, s.Handler(), "POST", "/v1/chat/completions", body, clientKey)
+			if rec.Code != tt.wantCode || !strings.Contains(rec.Body.String(), tt.wantBody) {
+				t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestOpenAIAttempts_FallbackNeedsChatter(t *testing.T) {
+	s, _ := newServer(t, newStore(t, 1))
+	registerChatter(t, s, "antigravity")
+	s.SetProviderFallback("antigravity", "gemini") // gemini not registered
+	got := s.openAIAttempts([]string{"gemini-x", "claude-y"})
+	if len(got) != 2 || got[0] != (openAIAttempt{"gemini-x", "antigravity"}) || got[1] != (openAIAttempt{"claude-y", "anthropic"}) {
+		t.Fatalf("attempts = %+v", got)
+	}
+}

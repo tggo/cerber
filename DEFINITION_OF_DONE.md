@@ -203,6 +203,20 @@ Keep entries terse. When behaviour changes, edit the entry (don't append a secon
 - Untranslatable request → 400; Gemini upstream errors relayed.
 **Verified:** `internal/translator` Gemini tests (93.8% package) + `internal/provider/gemini` (92%) + live `make integration` (Gemini route → "pong" via real generativelanguage API) — Gemini tool translation 2026-08-19.
 
+## Antigravity provider
+**What:** `gemini*` served from a Google Antigravity (agy) subscription over OAuth, with the Gemini API keys as fallback only.
+**DoD:**
+- `cerber --agy-login [--no-browser]` runs the Google auth-code flow on `localhost:51121/oauth-callback` (or a pasted redirect URL), requires the returned `state` to match and a refresh token to be present, reads the email from userinfo, discovers the Cloud Code project (`loadCodeAssist`, else `onboardUser` on the default tier, polled up to 5×), and saves `auth_dir/antigravity/<email>.json` (0600) with tokens + `project_id`.
+- The OAuth client comes from `AGY_CLIENT_ID` / `AGY_CLIENT_SECRET` (env / `.env`), never from the repo. Without them the login fails with a message naming both vars, and at startup the provider is skipped with a warning.
+- The provider is enabled when `providers.antigravity` is configured or tokens exist; `base_url` defaults to `https://cloudcode-pa.googleapis.com`.
+- Routing: a configured `providers.routing` prefix still wins; otherwise any `gemini*` model goes to `antigravity` whenever it is registered (ahead of discovery), else to `gemini`.
+- Fallback: a retryable antigravity failure (no account available, 401/403/429 on every account, transport error, 5xx) retries the **same model** on the `gemini` provider before any configured model fallback. A 4xx relayed from antigravity is terminal.
+- Chat: the OpenAI body is translated to Gemini (same translator as the Gemini provider), `safetySettings` dropped, and wrapped as `{model, project, userAgent:"antigravity", requestType:"agent", requestId, request:{…, sessionId}}`; `sessionId` is stable for the same first user message. Non-stream and SSE responses are unwrapped from `{"response": …}` and translated back to OpenAI. Sent with `Authorization: Bearer`, a pinned `User-Agent`.
+- Tokens: refreshed when within 5 min of expiry, and once more on a 401 before the account is rotated out; the background keepalive (10 min) refreshes anything expiring within 30 min. Refreshed tokens are written back to the same file, keeping email and project. A failed keepalive refresh marks the account unhealthy.
+- Probe: `v1internal:fetchAvailableModels` with the account's project; only `gemini*` model ids are reported, so discovery never routes `claude*` to antigravity. 401/403 → credential invalid.
+- Only `/v1/chat/completions` (same surface as the Gemini provider); compat=raw on a gemini* model is 400.
+**Verified:** unit tests — `internal/auth/antigravity` (93%), `internal/provider/antigravity` (94%), `internal/auth/login` Antigravity flow, server routing/fallback tests — 2026-12-09. **Live check pending** (real `--agy-login` + a gemini* request through the subscription).
+
 ## Claude Code login (`--claude-login`) + token persistence
 **What:** an interactive OAuth flow that logs into Claude Code and saves the tokens to disk, loaded at startup and refreshed in place.
 **DoD:**

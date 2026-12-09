@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tggo/cerber/internal/access"
+	agyauth "github.com/tggo/cerber/internal/auth/antigravity"
 	"github.com/tggo/cerber/internal/auth/claude"
 	"github.com/tggo/cerber/internal/auth/login"
 	"github.com/tggo/cerber/internal/auth/xai"
@@ -27,6 +28,7 @@ import (
 	"github.com/tggo/cerber/internal/logging"
 	"github.com/tggo/cerber/internal/modelblock"
 	"github.com/tggo/cerber/internal/provider/anthropic"
+	agyprovider "github.com/tggo/cerber/internal/provider/antigravity"
 	"github.com/tggo/cerber/internal/provider/comfyui"
 	"github.com/tggo/cerber/internal/provider/gemini"
 	"github.com/tggo/cerber/internal/provider/openai"
@@ -131,9 +133,10 @@ func main() {
 	authDir := flag.String("auth-dir", "", "directory for OAuth tokens (default: config auth_dir or ./auths)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	claudeLogin := flag.Bool("claude-login", false, "run the Claude Code OAuth login and save tokens, then exit")
+	agyLogin := flag.Bool("agy-login", false, "run the Google Antigravity (agy) OAuth login and save tokens to auth_dir/antigravity, then exit")
 	xaiLogin := flag.Bool("xai-login", false, "run the xAI/Grok (SuperGrok/X Premium+) OAuth device login and save tokens, then exit")
-	noBrowser := flag.Bool("no-browser", false, "with --claude-login/--xai-login: print the URL instead of opening a browser")
-	loginPort := flag.Int("login-port", claude.DefaultCallbackPort, "with --claude-login: local OAuth callback port")
+	noBrowser := flag.Bool("no-browser", false, "with --claude-login/--xai-login/--agy-login: print the URL instead of opening a browser")
+	loginPort := flag.Int("login-port", claude.DefaultCallbackPort, "with --claude-login: local OAuth callback port (--agy-login always uses 51121)")
 	genCert := flag.Bool("gen-cert", false, "generate a CA + cert for TLS impersonation (DOCKER ONLY), then exit")
 	certDir := flag.String("cert-dir", "./certs", "with --gen-cert: output directory")
 	impersonate := flag.String("impersonate", "api.anthropic.com", "with --gen-cert: comma-separated hostnames")
@@ -167,6 +170,11 @@ func main() {
 
 	if *claudeLogin {
 		runClaudeLogin(*authDir, *loginPort, *noBrowser)
+		return
+	}
+
+	if *agyLogin {
+		runAgyLogin(*cfgPath, *envPath, *authDir, *noBrowser)
 		return
 	}
 
@@ -459,6 +467,52 @@ func main() {
 		logger.Info("gemini provider enabled", zap.Int("credentials", gstore.Len()))
 	}
 
+	// Antigravity = Gemini from a Google (agy) subscription, OAuth tokens written
+	// by --agy-login to auth_dir/antigravity. Enabled when the config has a
+	// providers.antigravity block or tokens exist. gemini* then routes here and
+	// falls back to the Gemini API-key provider on a retryable failure.
+	var agyProv *agyprovider.Provider
+	agyDir := filepath.Join(cfg.AuthDir, "antigravity")
+	agyCreds, aerr := tokenstore.Load(agyDir)
+	if aerr != nil {
+		logger.Fatal("load antigravity tokens", zap.Error(aerr))
+	}
+	if ac := cfg.Providers.Antigravity; ac != nil || len(agyCreds) > 0 {
+		if ac == nil {
+			ac = config.DefaultAntigravity()
+		}
+		agyClient, cerr := agyauth.ClientFromEnv()
+		switch {
+		case len(agyCreds) == 0:
+			logger.Warn("antigravity configured but no tokens in auth_dir/antigravity; run: cerber --agy-login")
+		case cerr != nil:
+			logger.Warn("antigravity disabled", zap.Error(cerr))
+		default:
+			astore, err := credential.NewStore(agyCreds, credential.WithFillFirst(cfg.Providers.Strategy == "fill-first"), withDisabled)
+			if err != nil {
+				logger.Fatal("antigravity credentials", zap.Error(err))
+			}
+			agyHTTP := newUpstreamClient(ac.Timeout.Std())
+			records := agyRecords(agyCreds)
+			agyProv = agyprovider.New(ac.BaseURL, astore, agyHTTP,
+				func(ctx context.Context, rt string) (credential.OAuthTokens, error) {
+					t, e := agyauth.Refresh(ctx, agyHTTP, agyClient, rt, time.Now)
+					return credential.OAuthTokens{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken, ExpiresAt: t.ExpiresAt}, e
+				},
+				func(name string, tok credential.OAuthTokens) {
+					rec := records[name]
+					rec.AccessToken, rec.RefreshToken, rec.ExpiresAt = tok.AccessToken, tok.RefreshToken, tok.ExpiresAt
+					if _, perr := tokenstore.Save(agyDir, name, rec); perr != nil {
+						logger.Warn("persist refreshed antigravity token", zap.String("credential", name), zap.Error(perr))
+					}
+				})
+			srv.RegisterChatter(agyProv)
+			srv.RegisterProviderStore(agyprovider.Name, astore)
+			srv.SetProviderFallback(agyprovider.Name, "gemini")
+			logger.Info("antigravity provider enabled", zap.Int("credentials", astore.Len()))
+		}
+	}
+
 	// Periodically validate every credential and refresh each provider's model
 	// list (drives key-health in the dashboard + discovery routing). Cadence comes
 	// from providers.ollama.probe_interval when set, else 60s.
@@ -467,7 +521,7 @@ func main() {
 		probeInterval = o.ProbeInterval.Std()
 	}
 	startHealthProbe(srv, probeInterval, logger)
-	startTokenKeepalive(srv)
+	startTokenKeepalive(srv, agyProv)
 
 	handler := srv.Handler()
 	logger.Info("cerber starting",
@@ -672,6 +726,59 @@ func runClaudeLogin(authDir string, port int, noBrowser bool) {
 	fmt.Printf("\nClaude login successful (%s). Tokens saved to %s\n", name, path)
 }
 
+// agyRecords maps each loaded Antigravity credential name to its full on-disk
+// record, so a refreshed token is persisted without dropping email/project.
+// --agy-login names each credential after the account email, so Name doubles
+// as Email.
+func agyRecords(creds []config.Credential) map[string]tokenstore.Record {
+	out := make(map[string]tokenstore.Record, len(creds))
+	for _, c := range creds {
+		out[c.Name] = tokenstore.Record{Name: c.Name, AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, ExpiresAt: c.ExpiresAt, ProjectID: c.ProjectID, Email: c.Name}
+	}
+	return out
+}
+
+// runAgyLogin performs the Antigravity (Google) OAuth login, discovers the
+// Cloud Code project, and saves the token to auth_dir/antigravity/<email>.json.
+// It reads AGY_CLIENT_ID / AGY_CLIENT_SECRET from the env file and, when the
+// config loads, its auth_dir and providers.antigravity.base_url.
+func runAgyLogin(cfgPath, envPath, authDir string, noBrowser bool) {
+	if err := config.LoadEnvFile(envPath); err != nil {
+		fatal("env: %v", err)
+	}
+	client, err := agyauth.ClientFromEnv()
+	if err != nil {
+		fatal("agy login: %v", err)
+	}
+	base := agyauth.DefaultBase
+	if cfg, cerr := config.Load(cfgPath); cerr == nil {
+		if authDir == "" {
+			authDir = cfg.AuthDir
+		}
+		if a := cfg.Providers.Antigravity; a != nil {
+			base = a.BaseURL
+		}
+	}
+	if authDir == "" {
+		authDir = "./auths"
+	}
+	res, err := login.Antigravity(context.Background(), login.Options{
+		NoBrowser: noBrowser, Out: os.Stdout, In: os.Stdin,
+	}, client, base)
+	if err != nil {
+		fatal("agy login: %v", err)
+	}
+	dir := filepath.Join(authDir, "antigravity")
+	path, err := tokenstore.Save(dir, res.Email, tokenstore.Record{
+		Name: res.Email, Email: res.Email, ProjectID: res.ProjectID,
+		AccessToken: res.Tokens.AccessToken, RefreshToken: res.Tokens.RefreshToken, ExpiresAt: res.Tokens.ExpiresAt,
+	})
+	if err != nil {
+		fatal("save antigravity tokens: %v", err)
+	}
+	fmt.Printf("\nAntigravity login successful (%s, project %s). Token saved to %s\n", res.Email, res.ProjectID, path)
+}
+
 // startHealthProbe runs an initial credential/model probe across all providers
 // and then repeats it on the given interval. A non-positive interval disables
 // the repeat (the one-shot still runs).
@@ -697,11 +804,14 @@ func startHealthProbe(srv *server.Server, interval time.Duration, logger *zap.Lo
 // startTokenKeepalive refreshes OAuth tokens in the background (every 10m,
 // anything expiring within 30m) so disabled/idle accounts never let their
 // refresh token lapse.
-func startTokenKeepalive(srv *server.Server) {
+func startTokenKeepalive(srv *server.Server, agy *agyprovider.Provider) {
 	run := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		srv.RefreshAll(ctx, 30*time.Minute)
+		if agy != nil {
+			agy.RefreshAll(ctx, 30*time.Minute)
+		}
 	}
 	go func() {
 		run()

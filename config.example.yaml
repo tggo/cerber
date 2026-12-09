@@ -101,6 +101,13 @@ providers:
   #   credentials:
   #     - { type: api_key, name: oai, key: "${OPENAI_KEY}" }
 
+  # Antigravity (agy): gemini* from a Google subscription via OAuth. Log in with
+  # `cerber --agy-login` (needs AGY_CLIENT_ID / AGY_CLIENT_SECRET in .env); the
+  # token lands in auth_dir/antigravity and this block is then optional. When
+  # logged in, gemini* routes here first and falls back to the gemini API keys
+  # below on 429/5xx/no account.
+  # antigravity:
+  #   base_url: "https://cloudcode-pa.googleapis.com"
   # gemini:
   #   base_url: "https://generativelanguage.googleapis.com"
   #   credentials:
