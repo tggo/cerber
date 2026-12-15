@@ -218,6 +218,22 @@ func TestProbeCredential_Models(t *testing.T) {
 	}
 }
 
+func TestProbeCredential_AllowedModels(t *testing.T) {
+	doer := mocks.NewHTTPDoer(t)
+	doer.EXPECT().Do(mock.Anything).RunAndReturn(func(r *http.Request) (*http.Response, error) {
+		return resp(200, `{"data":[{"id":"thinkingmachines/inkling-2-mini"},{"id":"thinkingmachines/inkling-2-small"},{"id":"nvidia/embed-qa-4"},{"id":"meta/llama-3.1-8b-instruct"}]}`), nil
+	})
+	p := New("nvidia", "https://nv.example", store(t, "k"), doer, WithAllowedModels([]string{"thinkingmachines/inkling-2-*"}))
+	cred, _ := p.store.Next()
+	models, err := p.ProbeCredential(context.Background(), cred)
+	if err != nil {
+		t.Fatalf("ProbeCredential: %v", err)
+	}
+	if len(models) != 2 || models[0] != "thinkingmachines/inkling-2-mini" || models[1] != "thinkingmachines/inkling-2-small" {
+		t.Errorf("models = %v, want only the inkling-2-* pair", models)
+	}
+}
+
 func TestProbeCredential_InvalidAndError(t *testing.T) {
 	// 401 -> ErrInvalidCredential
 	d1 := mocks.NewHTTPDoer(t)

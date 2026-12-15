@@ -251,6 +251,13 @@ Keep entries terse. When behaviour changes, edit the entry (don't append a secon
 **Verified:** reuses `internal/provider/openai` + config arliai tests (defaults/no-creds/concurrency) + openai concurrency tests (serialise-until-body-closed, queued-ctx-cancel, unlimited) `-race` — 2026-06-14.
 
 
+## NVIDIA provider (build.nvidia.com API Catalog)
+**What:** NVIDIA's hosted model catalog (https://build.nvidia.com, API at `https://integrate.api.nvidia.com`) supported as an upstream on the OpenAI-compatible endpoint.
+**DoD:**
+- `/v1/chat/completions` with a catalog model id (e.g. `nvidia/nemotron-3-ultra-550b-a55b`, `minimaxai/minimax-m3.1-flash`) → forwarded to NVIDIA (Bearer `nvapi-` key, credential rotation), response relayed unchanged (OpenAI-compatible — reuses the OpenAI provider named "nvidia").
+- `providers.nvidia` config (base_url default `https://integrate.api.nvidia.com`, api_key required); `nvidia` valid in `routing`. Models are discovered via `GET /v1/models` and routed by exact `vendor/name` id (no built-in prefix). The catalog also lists embedding/guard/retired models; those are not wanted, so `providers.nvidia.models` (path.Match globs, validated at load; empty = everything) restricts discovery: unlisted models are not advertised and not routed (→ 400). Our config allows only chat models verified live.
+**Verified:** config nvidia tests (defaults/no-creds); live check below.
+
 ## ComfyUI provider (local GGUF on a GPU shared with image workflows)
 **What:** `comfyui-<model>` chat served by a GGUF model running inside ComfyUI through the CerberLLMChat node ([tggo/comfyui-cerber-llm](https://github.com/tggo/comfyui-cerber-llm)), so an occasional LLM call shares one GPU with image jobs instead of competing with a separate inference server for VRAM.
 **DoD:**

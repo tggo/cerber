@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,11 @@ type Provider struct {
 	// providers where that failure is a capacity signal, not a bad credential.
 	penalizeTransport bool
 
+	// allowModels, when non-empty, restricts the models this provider advertises
+	// (path.Match globs): everything else the upstream lists is dropped from
+	// discovery, so it is neither listed nor routed here.
+	allowModels []string
+
 	// Pending option state, resolved into hosts by normalize() after options run.
 	primaryCap   int          // WithConcurrency: cap for base_url (+ legacy fallbacks)
 	fallbackURLs []string     // WithFallbackBaseURLs: legacy extra hosts
@@ -100,6 +106,13 @@ type Option func(*Provider)
 type HostConfig struct {
 	URL         string
 	Concurrency int // max in-flight to THIS host; <= 0 = unlimited
+}
+
+// WithAllowedModels limits discovery to models matching one of the path.Match
+// globs (e.g. "thinkingmachines/inkling-2-*"). Used for catalogs like NVIDIA's,
+// where only some listed models are wanted. Empty = advertise everything.
+func WithAllowedModels(globs []string) Option {
+	return func(p *Provider) { p.allowModels = globs }
 }
 
 // WithConcurrency caps the number of in-flight requests this provider sends to
@@ -477,11 +490,24 @@ func (p *Provider) ProbeCredential(ctx context.Context, c *credential.Credential
 	}
 	models := make([]string, 0, len(out.Data))
 	for _, m := range out.Data {
-		if m.ID != "" {
+		if m.ID != "" && p.modelAllowed(m.ID) {
 			models = append(models, m.ID)
 		}
 	}
 	return models, nil
+}
+
+// modelAllowed reports whether id passes the WithAllowedModels allow-list.
+func (p *Provider) modelAllowed(id string) bool {
+	if len(p.allowModels) == 0 {
+		return true
+	}
+	for _, g := range p.allowModels {
+		if ok, _ := path.Match(g, id); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Chat forwards an OpenAI chat-completions request upstream, rotating across

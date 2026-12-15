@@ -350,6 +350,39 @@ func TestParse_ArliAINoCreds(t *testing.T) {
 	}
 }
 
+func TestParse_NVIDIADefaults(t *testing.T) {
+	y := "access: {keys: [k]}\nproviders: {nvidia: {credentials: [{type: api_key, key: x}]}, routing: [{prefix: nvidia/, provider: nvidia}]}"
+	c, err := Parse([]byte(y))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if c.Providers.NVIDIA == nil {
+		t.Fatal("nvidia should be set")
+	}
+	if c.Providers.NVIDIA.BaseURL != defaultNVIDIABase || c.Providers.NVIDIA.Timeout.Std() != defaultProviderWaitNS {
+		t.Errorf("nvidia defaults = %+v", c.Providers.NVIDIA)
+	}
+}
+
+func TestParse_NVIDIAModels(t *testing.T) {
+	ok := "access: {keys: [k]}\nproviders: {nvidia: {models: [\"thinkingmachines/inkling-2-*\"], credentials: [{type: api_key, key: x}]}}"
+	c, err := Parse([]byte(ok))
+	if err != nil || len(c.Providers.NVIDIA.Models) != 1 {
+		t.Fatalf("Parse = %v, %+v", err, c.Providers.NVIDIA)
+	}
+	bad := "access: {keys: [k]}\nproviders: {nvidia: {models: [\"[\"], credentials: [{type: api_key, key: x}]}}"
+	if _, err := Parse([]byte(bad)); err == nil {
+		t.Fatal("expected error for invalid glob")
+	}
+}
+
+func TestParse_NVIDIANoCreds(t *testing.T) {
+	y := "access: {keys: [k]}\nproviders: {nvidia: {credentials: []}}"
+	if _, err := Parse([]byte(y)); err == nil {
+		t.Fatal("expected error for nvidia with no credentials")
+	}
+}
+
 func TestParse_PerplexityDefaults(t *testing.T) {
 	y := "access: {keys: [k]}\nproviders: {perplexity: {credentials: [{type: api_key, key: x}]}, routing: [{prefix: sonar, provider: perplexity}]}"
 	c, err := Parse([]byte(y))

@@ -356,6 +356,19 @@ func main() {
 		logger.Info("arliai provider enabled", zap.Int("credentials", astore.Len()), zap.Int("concurrency", a.Concurrency))
 	}
 
+	// NVIDIA API Catalog (build.nvidia.com -> integrate.api.nvidia.com) is
+	// OpenAI-compatible: reuse the OpenAI provider, named "nvidia". Models
+	// (vendor/name ids) are discovered via /v1/models and routed by exact name.
+	if n := cfg.Providers.NVIDIA; n != nil {
+		nstore, err := credential.NewStore(n.Credentials, credential.WithFillFirst(cfg.Providers.Strategy == "fill-first"), withDisabled)
+		if err != nil {
+			logger.Fatal("nvidia credentials", zap.Error(err))
+		}
+		srv.RegisterChatter(openai.New("nvidia", n.BaseURL, nstore, newUpstreamClient(n.Timeout.Std()), openai.WithAllowedModels(n.Models), openai.WithQueueMetrics(srv.Metrics())))
+		srv.RegisterProviderStore("nvidia", nstore)
+		logger.Info("nvidia provider enabled", zap.Int("credentials", nstore.Len()))
+	}
+
 	// Perplexity (https://api.perplexity.ai) is OpenAI-compatible, but serves
 	// Sonar chat at /chat/completions (no /v1). sonar* routes here by built-in
 	// prefix; Agent API models (openai/gpt-5, …) are discovered via /v1/models and

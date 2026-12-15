@@ -104,6 +104,16 @@ providers:
     credentials:
       - { type: api_key, name: arliai, key: "${ARLIAI_API_KEY}" }
 
+  nvidia:                                   # build.nvidia.com API Catalog (OpenAI-compatible); models via discovery (vendor/name ids)
+    models:                                 # only these catalog models are advertised/routed (chat models verified live 2026-12-15)
+      - "thinkingmachines/inkling-2-*"
+      - "minimaxai/minimax-m3.1-flash"
+      - "nvidia/nemotron-3.5-lightning-30b-a3b"
+      - "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+      - "poolside/laguna-xs-2.1"
+    credentials:
+      - { type: api_key, name: nvidia, key: "${NVIDIA_API_KEY}" }
+
   perplexity:                               # api.perplexity.ai: sonar* chat (web-grounded), agent models on /v1/responses, POST /v1/search
     credentials:
       - { type: api_key, name: perplexity, key: "${PERPLEXITY_API_KEY}" }

@@ -131,6 +131,7 @@ type Providers struct {
 	Antigravity *Antigravity `yaml:"antigravity"`
 	Grok        *Grok        `yaml:"grok"`
 	ArliAI      *ArliAI      `yaml:"arliai"`
+	NVIDIA      *NVIDIA      `yaml:"nvidia"`
 	Perplexity  *Perplexity  `yaml:"perplexity"`
 	ComfyUI     *ComfyUI     `yaml:"comfyui"`
 	Ollama      *Ollama      `yaml:"ollama"`
@@ -144,7 +145,7 @@ type Providers struct {
 }
 
 // Route maps a model-name prefix to a provider name
-// (anthropic|openai|gemini|antigravity|grok|arliai|perplexity|comfyui|ollama).
+// (anthropic|openai|gemini|antigravity|grok|arliai|nvidia|perplexity|comfyui|ollama).
 type Route struct {
 	Prefix   string `yaml:"prefix"`
 	Provider string `yaml:"provider"`
@@ -231,6 +232,20 @@ type ArliAI struct {
 	// plan's allowed concurrent streams (default 1; raise when more are bought).
 	// Requests beyond the cap queue until an in-flight one releases its slot.
 	Concurrency int `yaml:"concurrency"`
+}
+
+// NVIDIA configures the NVIDIA API Catalog upstream (build.nvidia.com, served at
+// integrate.api.nvidia.com), which is OpenAI-compatible. Model ids carry a
+// vendor prefix (e.g. nvidia/nemotron-3-ultra-550b-a55b); they are discovered via
+// /v1/models and routed by exact name.
+type NVIDIA struct {
+	BaseURL     string       `yaml:"base_url"`
+	Timeout     Duration     `yaml:"timeout"`
+	Credentials []Credential `yaml:"credentials"`
+	// Models are path.Match globs of the catalog models cerber advertises and
+	// routes (empty = everything the catalog lists, including embedding, guard
+	// and retired models). Use it to keep only the wanted (e.g. free chat) ones.
+	Models []string `yaml:"models"`
 }
 
 // Perplexity configures the Perplexity upstream (https://api.perplexity.ai).
@@ -363,6 +378,7 @@ const (
 	defaultAntigravityBase = "https://daily-cloudcode-pa.googleapis.com"
 	defaultGrokBase        = "https://api.x.ai"
 	defaultArliAIBase      = "https://api.arliai.com"
+	defaultNVIDIABase      = "https://integrate.api.nvidia.com"
 	defaultPerplexityBase  = "https://api.perplexity.ai"
 	defaultComfyUIBase     = "http://localhost:8188"
 	// defaultArliAIConcurrency matches the entry ArliAI plan: one concurrent
@@ -525,6 +541,14 @@ func (c *Config) applyDefaults() {
 			a.Concurrency = defaultArliAIConcurrency
 		}
 	}
+	if n := c.Providers.NVIDIA; n != nil {
+		if n.BaseURL == "" {
+			n.BaseURL = defaultNVIDIABase
+		}
+		if n.Timeout == 0 {
+			n.Timeout = Duration(defaultProviderWaitNS)
+		}
+	}
 	if px := c.Providers.Perplexity; px != nil {
 		if px.BaseURL == "" {
 			px.BaseURL = defaultPerplexityBase
@@ -576,7 +600,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	p := c.Providers
-	if p.Anthropic == nil && p.OpenAI == nil && p.Gemini == nil && p.Antigravity == nil && p.Grok == nil && p.ArliAI == nil && p.Perplexity == nil && p.ComfyUI == nil && p.Ollama == nil {
+	if p.Anthropic == nil && p.OpenAI == nil && p.Gemini == nil && p.Antigravity == nil && p.Grok == nil && p.ArliAI == nil && p.NVIDIA == nil && p.Perplexity == nil && p.ComfyUI == nil && p.Ollama == nil {
 		return fmt.Errorf("config: no providers configured")
 	}
 	if p.Anthropic != nil {
@@ -630,6 +654,16 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("config: providers.arliai.concurrency must be >= 0 (0 = default 1), got %d", p.ArliAI.Concurrency)
 		}
 	}
+	if p.NVIDIA != nil {
+		if err := validateCreds("nvidia", p.NVIDIA.BaseURL, p.NVIDIA.Credentials, true); err != nil {
+			return err
+		}
+		for i, m := range p.NVIDIA.Models {
+			if _, err := path.Match(m, ""); err != nil {
+				return fmt.Errorf("config: providers.nvidia.models[%d] %q is not a valid glob", i, m)
+			}
+		}
+	}
 	if p.Perplexity != nil {
 		if err := validateCreds("perplexity", p.Perplexity.BaseURL, p.Perplexity.Credentials, true); err != nil {
 			return err
@@ -672,9 +706,9 @@ func (c *Config) Validate() error {
 	}
 	for i, r := range p.Routing {
 		switch r.Provider {
-		case "anthropic", "openai", "gemini", "antigravity", "grok", "arliai", "perplexity", "comfyui", "ollama":
+		case "anthropic", "openai", "gemini", "antigravity", "grok", "arliai", "nvidia", "perplexity", "comfyui", "ollama":
 		default:
-			return fmt.Errorf("config: providers.routing[%d].provider %q is not anthropic|openai|gemini|antigravity|grok|arliai|perplexity|comfyui|ollama", i, r.Provider)
+			return fmt.Errorf("config: providers.routing[%d].provider %q is not anthropic|openai|gemini|antigravity|grok|arliai|nvidia|perplexity|comfyui|ollama", i, r.Provider)
 		}
 		if strings.TrimSpace(r.Prefix) == "" {
 			return fmt.Errorf("config: providers.routing[%d].prefix is empty", i)
