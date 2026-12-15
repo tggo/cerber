@@ -137,6 +137,7 @@ providers:
       - { base_url: "http://192.168.89.61:11434",  concurrency: 1 }   # xeon (CPU backup)
   routing:
     - { prefix: "llama",   provider: ollama }
+    - { prefix: "qwen/qwen4-", provider: nvidia }   # must precede "qwen" -> ollama
     - { prefix: "qwen",    provider: ollama }
     - { prefix: "gemma",   provider: ollama }
     - { prefix: "mistral", provider: ollama }
