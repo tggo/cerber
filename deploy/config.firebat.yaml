@@ -111,6 +111,9 @@ providers:
       - "nvidia/nemotron-3.5-lightning-30b-a3b"
       - "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
       - "poolside/laguna-xs-2.1"
+      - "qwen/qwen4-35b-a3b"                 # coding
+      - "nvidia/nemotron-3-ultra-550b-a55b"  # coding/reasoning
+      - "nvidia/nemotron-3.5-super-vl-120b-a12b"
     credentials:
       - { type: api_key, name: nvidia, key: "${NVIDIA_API_KEY}" }
 
