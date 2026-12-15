@@ -114,6 +114,10 @@ providers:
       - "qwen/qwen4-35b-a3b"                 # coding
       - "nvidia/nemotron-3-ultra-550b-a55b"  # coding/reasoning
       - "nvidia/nemotron-3.5-super-vl-120b-a12b"
+      - "moonshotai/kimi-k3.1-pro"           # agentic coding
+      - "z-ai/glm-5.3-flash"                 # slow cold start at times
+      - "stepfun-ai/step-5-preview"          # slow cold start at times
+      - "nvidia/nemotron-3.5-bolt-e4b"       # DEGRADED upstream on 2026-12-15
     credentials:
       - { type: api_key, name: nvidia, key: "${NVIDIA_API_KEY}" }
 
